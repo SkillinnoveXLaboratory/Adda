@@ -337,6 +337,51 @@ async function main() {
   ok('approved directory has 2', appd.total === 2, appd.total);
   const flatsWithRes = await expect('', 200, 'GET', `/society/flats?buildingId=${bA._id}`, { token: T });
   ok('flat A-101 lists resident', flatsWithRes.items.find((f) => f.number === 'A-101')?.residents?.[0]?.name === 'Rahul Verma', flatsWithRes.items.find((f) => f.number === 'A-101'));
+
+  // ---- resident detail, edit details, set password (society manages its residents' accounts)
+  head('Resident details: view, edit, set password');
+  const det1 = await expect('resident detail', 200, 'GET', `/society/memberships/${m1._id}`, { token: T });
+  ok('detail: full mobile + email, flat, can edit', det1?.user?.phone === r1Phone && /@check\.local$/.test(det1.user.email || '') && det1.membership?.flat?.number === 'A-101' && det1.editBlocked === null && det1.activity && Array.isArray(det1.otherFlats), det1);
+  ok('detail never carries a password or hash', !/passwordHash|"password"/.test(JSON.stringify(det1 || {})));
+  await expect('treasurer can view (members.read)', 200, 'GET', `/society/memberships/${m1._id}`, { token: TT });
+  await expect('treasurer cannot edit', 403, 'PATCH', `/society/memberships/${m1._id}/details`, { token: TT, body: { name: 'X Y' } });
+  await expect('treasurer cannot set a password', 403, 'POST', `/society/memberships/${m1._id}/password`, { token: TT, body: { password: 'NewPass12345', reason: 'test' } });
+  await expect('unknown membership → 404', 404, 'GET', '/society/memberships/0123456789abcdef01234567', { token: T });
+  await expect('edit with nothing → 400', 400, 'PATCH', `/society/memberships/${m1._id}/details`, { token: T, body: {} });
+  await expect('edit bad email → 400', 400, 'PATCH', `/society/memberships/${m1._id}/details`, { token: T, body: { email: 'rahul@' } });
+  await expect('edit bad mobile → 400', 400, 'PATCH', `/society/memberships/${m1._id}/details`, { token: T, body: { phone: '12345' } });
+  await expect('edit unknown field → 400', 400, 'PATCH', `/society/memberships/${m1._id}/details`, { token: T, body: { platformRole: 'super_admin' } });
+  const det2 = await expect('', 200, 'GET', `/society/memberships/${m2._id}`, { token: T });
+  const dupE = await call('PATCH', `/society/memberships/${m1._id}/details`, { token: T, body: { email: det2.user.email } });
+  ok('edit to another account’s email → 409 EMAIL_EXISTS', dupE.status === 409 && dupE.json?.error?.code === 'EMAIL_EXISTS', dupE.json);
+  const dupP = await call('PATCH', `/society/memberships/${m1._id}/details`, { token: T, body: { phone: det2.user.phone } });
+  ok('edit to another account’s mobile → 409 ACCOUNT_EXISTS', dupP.status === 409 && dupP.json?.error?.code === 'ACCOUNT_EXISTS', dupP.json);
+  const newEmail = `rahul.v.${RUN}@check.local`;
+  const ed = await expect('edit name + email + type', 200, 'PATCH', `/society/memberships/${m1._id}/details`, { token: T, body: { name: 'Rahul K Verma', email: newEmail.toUpperCase(), residentType: 'family' } });
+  ok('edit reports what changed', JSON.stringify(ed?.changed?.slice().sort()) === JSON.stringify(['email', 'name', 'residentType']), ed);
+  const det1b = await expect('', 200, 'GET', `/society/memberships/${m1._id}`, { token: T });
+  ok('detail shows the new name, email (lower-case) and type', det1b.user.name === 'Rahul K Verma' && det1b.user.email === newEmail && det1b.membership.residentType === 'family', det1b);
+  await expect('resident signs in with the new email', 200, 'POST', '/auth/resident/login', { body: { email: newEmail, password: PASSWORD } });
+  await expect('edit back to owner', 200, 'PATCH', `/society/memberships/${m1._id}/details`, { token: T, body: { name: 'Rahul Verma', residentType: 'owner' } });
+  const audE = await expect('', 200, 'GET', '/society/audit-logs?action=membership.details_updated', { token: T });
+  ok('edit is audited without full contact details', audE.items?.some((a) => String(a.targetId) === m1._id) && !JSON.stringify(audE.items).includes(newEmail), audE.items?.[0]);
+  const staffDet = await call('GET', `/society/memberships/${selfStaff._id}`, { token: T });
+  ok('a staff record id is not a membership → 404', staffDet.status === 404, staffDet.status);
+  // Password: resident 3's (pending) membership, so the tokens used later in this suite stay valid.
+  const pend3 = await expect('', 200, 'GET', '/society/memberships?status=pending&q=sanjay', { token: T });
+  const m3b = pend3.items?.[0];
+  await expect('password too weak → 400', 400, 'POST', `/society/memberships/${m3b?._id}/password`, { token: T, body: { password: 'onlyletterslong', reason: 'Forgot password' } });
+  await expect('password without a reason → 400', 400, 'POST', `/society/memberships/${m3b?._id}/password`, { token: T, body: { password: 'NewSecret2026' } });
+  await expect('admin sets a new password', 200, 'POST', `/society/memberships/${m3b?._id}/password`, { token: T, body: { password: 'NewSecret2026', reason: 'Forgot password, asked at the office' } });
+  const old3 = await call('GET', '/me', { token: r3.accessToken });
+  ok('resident signed out everywhere (old token → 401)', old3.status === 401, old3.status);
+  const det3 = await expect('', 200, 'GET', `/society/memberships/${m3b?._id}`, { token: T });
+  await expect('old password refused', 401, 'POST', '/auth/resident/login', { body: { email: det3.user.email, password: PASSWORD } });
+  await expect('new password works', 200, 'POST', '/auth/resident/login', { body: { email: det3.user.email, password: 'NewSecret2026' } });
+  ok('detail shows when the password changed, never the password', !!det3.user.passwordChangedAt && !JSON.stringify(det3).includes('NewSecret2026'));
+  const audP = await expect('', 200, 'GET', '/society/audit-logs?action=membership.password_set', { token: T });
+  ok('password change is audited with the reason, not the password', audP.items?.some((a) => String(a.targetId) === m3b?._id && /Forgot password/.test(a.summary || '')) && !JSON.stringify(audP.items).includes('NewSecret2026'), audP.items?.[0]);
+  await expect('cannot manage a rejected membership', 409, 'PATCH', `/society/memberships/${m3._id}/details`, { token: T, body: { name: 'Sanjay K' } });
   state.resident = { phone: r1Phone, password: PASSWORD };
 
   // ------------------------------------------------------------------ finance

@@ -8159,6 +8159,96 @@ const decideMembership = (action) => async (req, res) => {
   res.json({ _id: m._id, status: m.status });
 };
 
+// ---------- society manages its residents' accounts (SocialPanel → Residents) ----------
+const memberDetailsBody = z
+  .object({ name: text(120, 2).optional(), email: email.optional(), phone: phone.optional(), residentType: z.enum(['owner', 'tenant', 'family']).optional() })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, 'Change at least one field');
+const memberPasswordBody = z.object({ password: z.string().min(10, 'Password must be at least 10 characters').max(200), reason: text(500, 3) }).strict();
+
+/**
+ * A resident whose account this society may manage: a live membership HERE (pending / approved / suspended), an
+ * ordinary member account — never a vendor, a NIVASA admin or anyone on any society's staff (they manage themselves).
+ */
+async function societyManagedMember(req, { withPassword = false } = {}) {
+  const m = await ownMembership(req);
+  if (!['pending', 'approved', 'suspended'].includes(m.status)) throw conflict('This person is no longer a resident of your society.', 'NOT_A_RESIDENT');
+  const user = await User.findById(m.user).select(withPassword ? '+passwordHash' : '');
+  if (!user) throw notFound('Resident');
+  if (user.platformRole !== 'user' || user.accountType === 'vendor') throw forbidden('This account is managed by NIVASA, not by the society.', 'NOT_SOCIETY_MANAGED');
+  if (await SocietyStaff.exists({ user: user._id })) throw forbidden('This resident is also society staff. Staff change their own details and password.', 'STAFF_ACCOUNT');
+  return { m, user };
+}
+
+/** Full resident record for the society: account, this membership, their other flats here, and activity counts. */
+async function getMembershipDetail(req, res) {
+  const m = await SocietyMembership.findOne({ _id: req.valid.params.id, society: sid$1(req) })
+    .populate('building', 'name')
+    .populate('flat', 'number floor')
+    .populate('decidedBy', 'name')
+    .lean();
+  if (!m) throw notFound('Membership');
+  const [user, others, staff, complaints, openInvoices] = await Promise.all([
+    User.findById(m.user).select('name phone email city status accountType platformRole createdAt lastLoginAt passwordChangedAt').lean(),
+    SocietyMembership.find({ society: sid$1(req), user: m.user, _id: { $ne: m._id } }).populate('building', 'name').populate('flat', 'number').select('building flat residentType status createdAt').lean(),
+    SocietyStaff.exists({ user: m.user }),
+    Complaint.countDocuments({ society: sid$1(req), raisedBy: m.user }),
+    MaintenanceInvoice.aggregate([{ $match: { society: sid$1(req), flat: m.flat?._id, active: true, status: { $in: ['unpaid', 'partially_paid'] } } }, { $group: { _id: null, n: { $sum: 1 }, due: { $sum: { $subtract: ['$totalPaise', '$paidPaise'] } } } }]),
+  ]);
+  const managed = Boolean(user) && user.platformRole === 'user' && user.accountType !== 'vendor' && !staff && ['pending', 'approved', 'suspended'].includes(m.status);
+  res.json({
+    membership: { _id: m._id, status: m.status, residentType: m.residentType, building: m.building, flat: m.flat, note: m.note || null, decisionReason: m.decisionReason || null, decidedBy: m.decidedBy?.name || null, decidedAt: m.decidedAt || null, createdAt: m.createdAt },
+    user: user ? { _id: user._id, name: user.name || null, phone: user.phone || null, email: user.email || null, city: user.city || null, status: user.status, createdAt: user.createdAt, lastLoginAt: user.lastLoginAt || null, passwordChangedAt: user.passwordChangedAt || null } : null,
+    otherFlats: others.map((o) => ({ _id: o._id, building: o.building?.name || null, flat: o.flat?.number || null, residentType: o.residentType, status: o.status })),
+    activity: { complaints, unpaidInvoices: openInvoices[0]?.n || 0, duePaise: openInvoices[0]?.due || 0 },
+    // Why the society can't edit this account (null = it can).
+    editBlocked: managed ? null : staff ? 'This resident is also society staff. Staff change their own details and password.' : !user || user.platformRole !== 'user' || user.accountType === 'vendor' ? 'This account is managed by NIVASA.' : 'This person is no longer a resident.',
+  });
+}
+
+/** Society edits a resident's name / email / mobile / resident type. Unique email and mobile; audited; resident notified. */
+async function updateMembershipDetails(req, res) {
+  const { m, user } = await societyManagedMember(req);
+  const b = req.valid.body;
+  if (b.email && b.email !== user.email && (await User.exists({ email: b.email, _id: { $ne: user._id } }))) throw conflict('Another account already uses this email.', 'EMAIL_EXISTS');
+  if (b.phone && b.phone !== user.phone && (await User.exists({ phone: b.phone, _id: { $ne: user._id } }))) throw conflict('Another account already uses this mobile number.', 'ACCOUNT_EXISTS');
+  const changed = [];
+  for (const k of ['name', 'email', 'phone']) {
+    if (b[k] !== undefined && b[k] !== user[k]) {
+      changed.push(k);
+      user[k] = b[k];
+    }
+  }
+  if (b.residentType && b.residentType !== m.residentType) {
+    changed.push('residentType');
+    m.residentType = b.residentType;
+    await m.save();
+    await PropertyOccupancy.updateMany({ membership: m._id, active: true }, { kind: b.residentType });
+  }
+  if (!changed.length) return res.json({ ok: true, changed });
+  await user.save();
+  // Audit keeps which fields changed (masked contact values), never full contact details.
+  await audit(req, { action: 'membership.details_updated', targetType: 'SocietyMembership', targetId: m._id, summary: `${m.building?.name} ${m.flat?.number}: ${changed.join(', ')} changed`, changes: { fields: changed, ...(changed.includes('email') ? { email: maskEmail(user.email) } : {}), ...(changed.includes('phone') ? { phone: maskPhone(user.phone) } : {}) } });
+  notifyUsers([user._id], { society: sid$1(req), type: 'membership', title: 'Your details were updated', body: `${req.society.name} updated your ${changed.map((c) => ({ name: 'name', email: 'email', phone: 'mobile number', residentType: 'resident type' })[c]).join(', ')}.${changed.includes('email') ? ' Sign in with the new email.' : ''}`, route: 'Home' }).catch(() => {});
+  res.json({ ok: true, changed });
+}
+
+/** Society admin sets a new password for a resident (passwords are hashed — never viewable). Signs them out everywhere. */
+async function setMembershipPassword(req, res) {
+  const { m, user } = await societyManagedMember(req, { withPassword: true });
+  const { password, reason } = req.valid.body;
+  validatePasswordStrength(password);
+  user.passwordHash = await hashPassword(password);
+  user.passwordChangedAt = new Date();
+  user.failedLoginCount = 0;
+  user.lockedUntil = undefined;
+  await user.save();
+  await revokeAllSessions(user._id, 'society_password_set');
+  await audit(req, { action: 'membership.password_set', targetType: 'SocietyMembership', targetId: m._id, summary: `${m.building?.name} ${m.flat?.number}: ${reason}` });
+  notifyUsers([user._id], { society: sid$1(req), type: 'membership', title: 'Your password was changed', body: `${req.society.name} set a new password for your account. Ask the society office for it, then change it in the app.`, route: 'Home' }).catch(() => {});
+  res.json({ ok: true });
+}
+
 // ======================= Staff =======================
 async function listStaff(req, res) {
   // Gatemen have their own page (GET /society/gatemen).
@@ -9203,6 +9293,10 @@ societyRouter.post('/memberships/:id/approve', can('members'), id, validate({ bo
 societyRouter.post('/memberships/:id/reject', can('members'), id, validate({ body: decision }), decideMembership('reject'));
 societyRouter.post('/memberships/:id/suspend', can('members'), id, validate({ body: decision }), decideMembership('suspend'));
 societyRouter.post('/memberships/:id/remove', can('members'), id, validate({ body: decision }), decideMembership('remove'));
+societyRouter.get('/memberships/:id', can('members.read'), id, getMembershipDetail);
+societyRouter.patch('/memberships/:id/details', can('members'), id, validate({ body: memberDetailsBody }), updateMembershipDetails);
+// Setting a resident's password is for the society admin only (not secretary / manager).
+societyRouter.post('/memberships/:id/password', can('society.manage'), id, validate({ body: memberPasswordBody }), setMembershipPassword);
 
 societyRouter.get('/staff', can('society.read'), listStaff);
 societyRouter.post('/staff', can('staff'), validate({ body: staffInvite }), inviteStaff);

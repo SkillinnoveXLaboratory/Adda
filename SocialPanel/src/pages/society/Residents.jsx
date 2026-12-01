@@ -11,6 +11,7 @@ import { SearchInput } from '../../components/Form.jsx';
 import { ConfirmDialog, ReasonDialog } from '../../components/Modal.jsx';
 import { useToast } from '../../components/Toast.jsx';
 import { useCounts } from '../../layout/Portals.jsx';
+import { ResidentDrawer } from '../../components/ResidentDrawer.jsx';
 
 const TABS = [
   { value: 'pending', label: 'Pending approval', icon: 'fa-regular fa-clock' },
@@ -45,6 +46,7 @@ export default function Residents() {
   const q = useDebounced(search);
   const list = usePaged((p) => api.get('/society/memberships', p), { status: tab, q });
   const [pending, setPending] = useState(null); // { action, m }
+  const [openId, setOpenId] = useState(null); // resident detail drawer
   const canAct = can('members');
   const reason = canAct ? null : noPermissionReason(role);
 
@@ -106,16 +108,17 @@ export default function Residents() {
 
   return (
     <div>
-      <PageHeader title="Residents" subtitle="Approve membership requests and manage your resident directory" />
+      <PageHeader title="Residents" subtitle="Approve membership requests and manage your resident directory. Click a resident to see full details, edit them or set a new password." />
       <Tabs className="mb-4" tabs={TABS.map((t) => (t.value === 'pending' ? { ...t, count: counts.pendingMembers ?? undefined } : t))} value={tab} onChange={(v) => (setParams({ tab: v }), setSearch(''))} />
       <div className="card">
         <Toolbar right={list.data && <span className="text-[11px] text-azea-muted">{list.data.total} {list.data.total === 1 ? 'resident' : 'residents'}</span>}>
           <SearchInput value={search} onChange={setSearch} placeholder="Search name, phone or flat…" className="w-full sm:w-72" />
         </Toolbar>
-        <DataTable testId="residents-table" columns={columns} rows={list.data?.items} loading={list.loading} error={list.error} onRetry={list.reload} dim={list.reloading} empty={<EmptyState icon={icon} title={q ? 'No matches' : title} message={q ? `Nothing matches “${q}”.` : message} compact />} />
+        <DataTable testId="residents-table" columns={columns} rows={list.data?.items} loading={list.loading} error={list.error} onRetry={list.reload} dim={list.reloading} onRowClick={(m) => setOpenId(m._id)} empty={<EmptyState icon={icon} title={q ? 'No matches' : title} message={q ? `Nothing matches “${q}”.` : message} compact />} />
         {list.data && <Pagination page={list.page} pages={list.data.pages} total={list.data.total} limit={list.limit} onPage={list.setPage} />}
       </div>
 
+      <ResidentDrawer membershipId={openId} onClose={() => setOpenId(null)} onChanged={list.reload} />
       <ConfirmDialog open={Boolean(pending && !d?.reason)} onClose={() => setPending(null)} onConfirm={() => run()} busy={busy} tone="primary" title={d?.title} confirmLabel={d?.confirm} message={<>Give {subject} full access to society features in the adda app?</>} />
       <ReasonDialog open={Boolean(pending && d?.reason)} onClose={() => setPending(null)} onSubmit={(r) => run(r)} busy={busy} title={d?.title} confirmLabel={d?.confirm} message={<>This will {pending?.action} {subject}. The resident is notified with your reason.</>} />
     </div>
