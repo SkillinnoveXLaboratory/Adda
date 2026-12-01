@@ -23,7 +23,7 @@ function KycInput({ k, label, hint, required = true, value, errors, set, classNa
  * Controlled: `value` (see emptyKyc), `onChange(key, val)`, `errors` keyed by field. Used by "Add vendor" and by
  * "Enter / edit KYC details" on the vendor page. Full numbers live only in this form's state until submit.
  */
-export function KycDetailsForm({ value, onChange, errors = {}, onBusyChange, cashfreeNote = true }) {
+export function KycDetailsForm({ value, onChange, errors = {}, onBusyChange, cashfreeNote = true, allowApprove = true }) {
   const ids = { type: useId(), address: useId(), lob: useId() };
   const set = (k, v) => onChange(k, v);
   const p = { value, errors, set };
@@ -104,6 +104,7 @@ export function KycDetailsForm({ value, onChange, errors = {}, onBusyChange, cas
             {errors.vendorConsent}
           </p>
         )}
+        {allowApprove ? (
         <label className="flex cursor-pointer items-start gap-2.5 text-xs text-gray-700">
           <input type="checkbox" name="approve" checked={value.approve} onChange={(e) => set('approve', e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 accent-[#2563eb]" data-testid="kyc-approve-now" />
           <span>
@@ -113,7 +114,12 @@ export function KycDetailsForm({ value, onChange, errors = {}, onBusyChange, cas
             </span>
           </span>
         </label>
-        {cashfreeNote && value.approve && (
+        ) : (
+          <p className="rounded-lg bg-brand-bg px-3 py-2 text-[11px] leading-relaxed text-gray-600" data-testid="kyc-owner-approves">
+            <Icon name="fa-solid fa-lock" className="mr-1 text-[10px]" /> The KYC goes to the platform owner for review. Only the owner approves KYC and creates the Cashfree payout account.
+          </p>
+        )}
+        {allowApprove && cashfreeNote && value.approve && (
           <Alert tone="info">Approved KYC can’t be edited later — you’d have to reject it first. Your name is recorded as the reviewer.</Alert>
         )}
       </section>

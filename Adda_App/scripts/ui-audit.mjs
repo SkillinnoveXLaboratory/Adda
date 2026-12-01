@@ -70,6 +70,8 @@ const validAadhaar = () => {
   return base + [0, 4, 3, 2, 1, 5, 6, 7, 8, 9][base.split('').reverse().reduce((c, d, i) => VD[c][VP[(i + 1) % 8][Number(d)]], 0)];
 };
 const randPhone = () => `9${String(Math.floor(Math.random() * 1e9)).padStart(9, '0')}`;
+// Members and vendors sign in with email: each test account's email is derived from its (unique) phone.
+const mailOf = (phone) => `p${String(phone).replace(/\D/g, '')}@check.local`;
 /** Vendor shop and the browser's GPS position (~1.1 km apart, Baner, Pune). */
 const SHOP = { lat: 18.559, lng: 73.7868 };
 const HERE = { latitude: 18.569, longitude: 73.7868 };
@@ -91,7 +93,7 @@ async function seed() {
   const b = await call('POST', '/society/buildings', { token: A, body: { name: 'A Wing', floors: 2 } });
   await call('POST', '/society/flats/bulk', { token: A, body: { buildingId: b._id, fromFloor: 1, toFloor: 2, unitsPerFloor: 2, pattern: '{building}-{floor}{unit}', areaSqft: 1100 } });
   const phone = randPhone();
-  const r = await call('POST', '/auth/resident/register', { body: { phone, name: 'Sanjay Ninawe', password: PASSWORD } });
+  const r = await call('POST', '/auth/resident/register', { body: { email: mailOf(phone), phone, name: 'Sanjay Ninawe', password: PASSWORD } });
   const flats = await call('GET', `/society/flats?buildingId=${b._id}`, { token: A });
   const m = await call('POST', '/memberships', { token: r.accessToken, body: { societyId: sid, buildingId: b._id, flatNumber: flats.items[0].number, residentType: 'owner' } });
   await call('POST', `/society/memberships/${m._id}/approve`, { token: A, body: {} });
@@ -103,7 +105,7 @@ async function seed() {
   // Properties and services come from a KYC-approved vendor (members can't list them).
   // Vendors sign up in the app (accountType vendor) with a shop name and the shop location (near the member).
   const vendorPhone = randPhone();
-  const v = await call('POST', '/auth/resident/register', { body: { phone: vendorPhone, name: 'Ravi Sharma', password: PASSWORD, accountType: 'vendor', shopName: 'Sharma Home Services', location: { lat: SHOP.lat, lng: SHOP.lng, label: 'Baner, Pune' } } });
+  const v = await call('POST', '/auth/resident/register', { body: { email: mailOf(vendorPhone), phone: vendorPhone, name: 'Ravi Sharma', password: PASSWORD, accountType: 'vendor', shopName: 'Sharma Home Services', location: { lat: SHOP.lat, lng: SHOP.lng, label: 'Baner, Pune' } } });
   const V = v.accessToken;
   const docs = [];
   for (let i = 0; i < 3; i += 1) docs.push((await uploadPng(V, 'kyc'))._id);
@@ -138,7 +140,7 @@ async function seed() {
   const voters = [];
   for (let i = 0; i < WIDTHS.length; i += 1) {
     const vp = randPhone();
-    const vr = await call('POST', '/auth/resident/register', { body: { phone: vp, name: `Voter ${i + 1}`, password: PASSWORD } });
+    const vr = await call('POST', '/auth/resident/register', { body: { email: mailOf(vp), phone: vp, name: `Voter ${i + 1}`, password: PASSWORD } });
     const vm = await call('POST', '/memberships', { token: vr.accessToken, body: { societyId: sid, buildingId: b._id, flatNumber: flats.items[(i + 1) % flats.items.length].number, residentType: 'tenant' } });
     await call('POST', `/society/memberships/${vm._id}/approve`, { token: A, body: {} });
     if (i === 0) await call('POST', `/resident/polls/${pEnded._id}/vote`, { token: vr.accessToken, body: { optionId: pEnded.options[1]._id } });
@@ -288,7 +290,7 @@ async function main() {
       await check(page, w, 'login', '/login');
       if (!(await page.getByRole('link', { name: 'Gate staff sign-in' }).isVisible().catch(() => false))) fail(w, 'login', 'no "Gate staff sign-in" link');
       if (!(await page.getByTestId('login-as-vendor').isVisible().catch(() => false))) fail(w, 'login', 'no Member / Vendor switch');
-      await page.getByLabel('Mobile number').fill(data.phone);
+      await page.getByLabel('Email').fill(mailOf(data.phone));
       await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
       await page.getByRole('button', { name: 'Login', exact: true }).click();
       await page.waitForURL(/\/home$/, { timeout: 15000 });
@@ -334,7 +336,7 @@ async function main() {
         d.accept().catch(() => {});
       });
       await go(ppage, `http://localhost:${PORT}/login`);
-      await ppage.getByLabel('Mobile number').fill(data.voters[WIDTHS.indexOf(w)]);
+      await ppage.getByLabel('Email').fill(mailOf(data.voters[WIDTHS.indexOf(w)]));
       await ppage.getByLabel('Password', { exact: true }).fill(PASSWORD);
       await ppage.getByRole('button', { name: 'Login', exact: true }).click();
       await ppage.waitForURL(/\/home$/, { timeout: 15000 });
@@ -390,7 +392,7 @@ async function vendorMarketFlows(browser, w, data) {
   const signIn = async (page, phone, type) => {
     await go(page, `http://localhost:${PORT}/login`);
     if (type === 'vendor') await page.getByTestId('login-as-vendor').click();
-    await page.getByLabel('Mobile number').fill(phone);
+    await page.getByLabel('Email').fill(mailOf(phone));
     await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await page.getByRole('button', { name: 'Login', exact: true }).click();
   };
@@ -484,6 +486,7 @@ async function vendorMarketFlows(browser, w, data) {
     await go(n, `http://localhost:${PORT}/register`);
     await n.getByTestId('register-as-vendor').click();
     await n.getByLabel('Full name').fill('Asha Kulkarni');
+    await n.getByLabel('Email').fill(mailOf(randPhone()));
     await n.getByLabel('Mobile number').fill(randPhone());
     await n.getByRole('button', { name: 'Continue' }).click();
     await n.getByTestId('register-shop-step').waitFor({ timeout: 5000 });
@@ -544,7 +547,7 @@ async function seedGate() {
   const [f1, f2] = flats.items.map((f) => f.number).sort();
   const member = async (name, flatNumber, residentType = 'owner') => {
     const phone = randPhone();
-    const r = await call('POST', '/auth/resident/register', { body: { phone, name, password: PASSWORD } });
+    const r = await call('POST', '/auth/resident/register', { body: { email: mailOf(phone), phone, name, password: PASSWORD } });
     const m = await call('POST', '/memberships', { token: r.accessToken, body: { societyId: sid, buildingId: b._id, flatNumber, residentType } });
     await call('POST', `/society/memberships/${m._id}/approve`, { token: A, body: {} });
     return { phone, name, T: r.accessToken, id: r.user._id };
@@ -675,7 +678,7 @@ async function gateFlows(browser, w, g) {
   const m = await newCtx();
   await step('member guests', async () => {
     await go(m.page, `http://localhost:${PORT}/login`);
-    await m.page.getByLabel('Mobile number').fill(g.rahul.phone);
+    await m.page.getByLabel('Email').fill(mailOf(g.rahul.phone));
     await m.page.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await m.page.getByRole('button', { name: 'Login', exact: true }).click();
     await m.page.waitForURL(/\/home$/, { timeout: 15000 });

@@ -41,7 +41,8 @@ export const SOCIETY_NAV = [
 
 /**
  * Master Admin navigation. `area` = the permission area needed to SEE the page (lib/permissions.js):
- * a sub-admin sees an item only with `<area>.view`; `owner` = platform owner only; `self` = every platform admin.
+ * a sub-admin sees an item only with `<area>.view`; `owner` = platform owner only; `self` = every platform admin;
+ * `subadmin` = sub-admins only (their own earnings wallet).
  */
 export const PLATFORM_NAV = [
   { title: 'Main', items: [{ to: '/admin', area: 'dashboard', label: 'Dashboard', icon: 'fa-solid fa-gauge-high', end: true }] },
@@ -61,6 +62,7 @@ export const PLATFORM_NAV = [
       { to: '/admin/service-bookings', area: 'service_bookings', label: 'Service bookings', icon: 'fa-regular fa-calendar-check' },
       { to: '/admin/earnings', area: 'earnings', label: 'Earnings', icon: 'fa-solid fa-wallet' },
       { to: '/admin/product-orders', area: 'orders', label: 'Product orders', icon: 'fa-solid fa-bag-shopping' },
+      { to: '/admin/my-earnings', area: 'subadmin', label: 'My earnings', icon: 'fa-solid fa-sack-dollar' },
     ],
   },
   {
@@ -80,6 +82,7 @@ export const PLATFORM_NAV = [
       { to: '/admin/announcements', area: 'announcements', label: 'Platform notices', icon: 'fa-solid fa-bullhorn' },
       { to: '/admin/settings', area: 'settings', label: 'Settings', icon: 'fa-solid fa-sliders' },
       { to: '/admin/subadmins', area: 'owner', label: 'Sub-admins', icon: 'fa-solid fa-user-gear' },
+      { to: '/admin/subadmin-payouts', area: 'owner', label: 'Sub-admin payouts', icon: 'fa-solid fa-hand-holding-dollar', badge: 'subAdminPayouts' },
       { to: '/admin/security', area: 'self', label: 'My security', icon: 'fa-solid fa-shield-halved' },
     ],
   },

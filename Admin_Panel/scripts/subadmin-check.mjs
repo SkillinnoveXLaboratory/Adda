@@ -63,9 +63,13 @@ head('1. Every platform route has a permission guard (Backend/server.js)');
 const serverFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../Backend/server.js');
 const src = fs.readFileSync(serverFile, 'utf8');
 const routeLines = src.split('\n').filter((l) => /^platformRouter\.(get|post|put|patch|delete)\(/.test(l));
-const unguarded = routeLines.filter((l) => !/requirePlatformPerm\(|requireOwner/.test(l) && !l.startsWith("platformRouter.get('/overview', "));
+const unguarded = routeLines.filter((l) => !/requirePlatformPerm\(|requireOwner|requireSubAdmin/.test(l) && !l.startsWith("platformRouter.get('/overview', "));
 ok(`${routeLines.length} platform routes found`, routeLines.length >= 50, routeLines.length);
-ok('no platform route without requirePlatformPerm / requireOwner', unguarded.length === 0, unguarded.join('\n'));
+ok('no platform route without requirePlatformPerm / requireOwner / requireSubAdmin', unguarded.length === 0, unguarded.join('\n'));
+const ownerOnly = routeLines.filter((l) => /'\/(subadmin-payouts[^']*|vendors\/:id\/(pricing|payout|payout-details|subadmin-share))'/.test(l));
+ok('rates, Cashfree payout, sub-admin share and payouts are owner-only routes', ownerOnly.length === 6 && ownerOnly.every((l) => l.includes('requireOwner')), ownerOnly);
+const wallet = routeLines.filter((l) => l.includes("'/my-earnings"));
+ok('sub-admin wallet routes are sub-admin only', wallet.length === 2 && wallet.every((l) => l.includes('requireSubAdmin')), wallet);
 ok('workspace (/societies/:sid/manage) checks permission in loadPlatformSociety', /async function loadPlatformSociety[\s\S]{0,400}platformAllows\(req\.user, write \? 'societies\.manage' : 'societies\.view'\)/.test(src));
 ok('sub-admin management routes are owner-only', routeLines.filter((l) => l.includes("'/subadmins")).every((l) => l.includes('requireOwner')) && routeLines.some((l) => l.includes("'/subadmins")));
 
@@ -171,11 +175,19 @@ async function main() {
     }
   }
 
-  head('Vendor pricing needs vendors.manage');
-  await call('PATCH', `/platform/subadmins/${sub._id}`, { token: OT, body: { permissions: ['vendors.view'] } });
-  ok('vendors.view → can’t set a vendor’s commission / discount (403)', denied(await call('PATCH', `/platform/vendors/${FAKE}/pricing`, { token: ST, body: { commissionPercent: 10 } })));
+  head('Vendor pricing and Cashfree are owner-only (sub-admins add vendors only)');
+  const ownerOnlyCode = (r) => r.status === 403 && code(r) === 'OWNER_ONLY';
   await call('PATCH', `/platform/subadmins/${sub._id}`, { token: OT, body: { permissions: ['vendors.manage'] } });
-  ok('vendors.manage → pricing passes the guard (404 unknown vendor)', (await call('PATCH', `/platform/vendors/${FAKE}/pricing`, { token: ST, body: { commissionPercent: 10 } })).status === 404);
+  const pm = await call('PATCH', `/platform/vendors/${FAKE}/pricing`, { token: ST, body: { commissionPercent: 10 } });
+  ok('vendors.manage → pricing 403 OWNER_ONLY', ownerOnlyCode(pm), pm);
+  ok('vendors.manage → Cashfree create/refresh 403 OWNER_ONLY', ownerOnlyCode(await call('POST', `/platform/vendors/${FAKE}/payout`, { token: ST })));
+  ok('vendors.manage → Cashfree details 403 OWNER_ONLY', ownerOnlyCode(await call('PATCH', `/platform/vendors/${FAKE}/payout-details`, { token: ST, body: { gstin: '' } })));
+  ok('vendors.manage → KYC approve 403 OWNER_ONLY', ownerOnlyCode(await call('POST', `/platform/vendors/${FAKE}/kyc`, { token: ST, body: { decision: 'approved' } })));
+  ok('vendors.manage → sub-admin share 403 OWNER_ONLY', ownerOnlyCode(await call('PATCH', `/platform/vendors/${FAKE}/subadmin-share`, { token: ST, body: { sharePercent: 10 } })));
+  ok('vendors.manage → add vendor with rates 403 OWNER_ONLY', ownerOnlyCode(await call('POST', '/platform/vendors', { token: ST, body: { name: 'Rate Try', phone: '9876500000', email: `rate-${RUN}@check.local`, password: 'VendorCheck12345', commissionPercent: 10 } })));
+  ok('owner → pricing passes the guard (404 unknown vendor)', (await call('PATCH', `/platform/vendors/${FAKE}/pricing`, { token: OT, body: { commissionPercent: 10 } })).status === 404);
+  ok('owner can’t open a wallet (/my-earnings → 403 SUB_ADMIN_ONLY)', code(await call('GET', '/platform/my-earnings', { token: OT })) === 'SUB_ADMIN_ONLY');
+  ok('sub-admin can’t list payouts (owner only)', ownerOnlyCode(await call('GET', '/platform/subadmin-payouts', { token: ST })));
   ok('coupons are gone: /platform/coupons → 404', (await call('GET', '/platform/coupons', { token: OT })).status === 404);
 
   head('Badge counts and society workspace');
@@ -198,17 +210,16 @@ async function main() {
   ok('/me reflects the change', JSON.stringify((await call('GET', '/me', { token: ST })).json?.user?.platformPermissions) === JSON.stringify(['vendors.view', 'vendors.manage']));
   ok('PATCH with empty permissions → 400', (await call('PATCH', `/platform/subadmins/${sub._id}`, { token: OT, body: { permissions: [] } })).status === 400);
   ok('PATCH with nothing → 400', (await call('PATCH', `/platform/subadmins/${sub._id}`, { token: OT, body: {} })).status === 400);
-  // A real vendor (app sign-up) so the sub-admin's pricing change is written and audited.
+  // The sub-admin adds a vendor (no rates) so the action is written and audited with actorRole sub_admin.
   const vphone = `9${String(Date.now()).slice(-9)}`;
-  const vreg = await call('POST', '/auth/resident/register', { body: { phone: vphone, name: `Sub check vendor ${RUN}`, password: 'VendorCheck12345', accountType: 'vendor' } });
-  const cc = await call('PATCH', `/platform/vendors/${vreg.json?.user?._id}/pricing`, { token: ST, body: { commissionPercent: 15, memberDiscountPercent: 40 } });
-  ok('sub-admin with vendors.manage sets a vendor’s pricing → 200', cc.status === 200 && cc.json?.pricing?.commissionPercent === 15 && cc.json.pricing.memberDiscountPercent === 40, cc);
+  const cc = await call('POST', '/platform/vendors', { token: ST, body: { name: `Sub check vendor ${RUN}`, phone: vphone, email: `subv-${RUN}@check.local`, password: 'VendorCheck12345' } });
+  ok('sub-admin with vendors.manage adds a vendor (no rates) → 201, rates 0', cc.status === 201 && cc.json?.pricing?.commissionPercent === 0, cc);
 
   await call('PATCH', `/platform/subadmins/${sub._id}`, { token: OT, body: { name: 'Dry Check Helper 2' } }); // name only keeps permissions
   const logs = await call('GET', '/platform/audit-logs?action=platform.subadmin&limit=50', { token: OT });
   const acts = new Set((logs.json?.items || []).filter((l) => String(l.targetId) === sub._id).map((l) => l.action));
   ok('audit: subadmin_created and subadmin_updated written', acts.has('platform.subadmin_created') && acts.has('platform.subadmin_updated'), [...acts]);
-  const couponLog = await call('GET', '/platform/audit-logs?action=vendor.pricing_updated&limit=20', { token: OT });
+  const couponLog = await call('GET', '/platform/audit-logs?action=platform.vendor_created&limit=20', { token: OT });
   const byHelper = (couponLog.json?.items || []).find((l) => String(l.actor?._id || l.actor) === sub._id);
   ok('audit: action by sub-admin recorded with actorRole sub_admin', byHelper?.actorRole === 'sub_admin', byHelper || couponLog.json?.items?.slice(0, 2));
   ok('sub-admin can’t read audit log without audit.view', denied(await call('GET', '/platform/audit-logs', { token: ST })));

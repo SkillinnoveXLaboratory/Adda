@@ -14,6 +14,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { Buffer } from 'node:buffer';
+import { createRequire } from 'node:module';
 
 const [BASE = 'http://localhost:3013', SA_EMAIL = 'admin@addaapp.local', SA_PASSWORD = 'DevAdmin12345'] = process.argv.slice(2);
 if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(BASE)) {
@@ -135,7 +136,7 @@ const INV = [0, 4, 3, 2, 1, 5, 6, 7, 8, 9];
 const withVerhoeff = (b) => b + INV[b.split('').reverse().reduce((c, d, i) => D[c][P[(i + 1) % 8][Number(d)]], 0)];
 const STAMP = Date.now();
 const phoneFor = (n) => `7${String(STAMP + n * 15485863).slice(-9)}`;
-const register = (n, name, accountType) => call('POST', '/auth/resident/register', { body: { phone: phoneFor(n), name, password: 'PayCheck12345', accountType } });
+const register = (n, name, accountType) => call('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: phoneFor(n), name, password: 'PayCheck12345', accountType } });
 const ACCOUNT = `7001${String(STAMP).slice(-8)}`;
 const PAN = `AXCPE${String(STAMP).slice(-4)}K`;
 
@@ -156,6 +157,16 @@ try {
   const vr = await register(1, `Pay vendor ${RUN}`, 'vendor');
   const V = vr.body.accessToken;
   const vId = vr.body.user._id;
+  // Sign-up now requires an email; accounts made before that may have none. Simulate one in the LOCAL test DB.
+  {
+    const require = createRequire(new URL('../../Backend/package.json', import.meta.url));
+    const mongoose = require('mongoose');
+    const uri = process.env.CHECK_MONGODB_URI || 'mongodb://127.0.0.1:27027/addaapp?replicaSet=rs0';
+    if (/mongodb.net|mongodb+srv/.test(uri)) throw new Error('Refusing to touch a cloud database — local test DB only.');
+    const conn = await mongoose.createConnection(uri).asPromise();
+    await conn.db.collection('users').updateOne({ _id: new mongoose.Types.ObjectId(vId) }, { $unset: { email: '' } });
+    await conn.close();
+  }
   const docs = [await upload(V, 'kyc'), await upload(V, 'kyc'), await upload(V, 'kyc')].map((d) => d?._id);
   await call('PUT', '/vendor/kyc', { token: V, body: { businessName: `Fresh Mart ${RUN}`, businessType: 'individual', city: 'Nagpur', address: '4 Station Road', pan: PAN, aadhaar: withVerhoeff(`4${String(STAMP).slice(-10)}`), bankAccountHolder: 'Sanjay N', bankAccountNumber: ACCOUNT, bankIfsc: 'SBIN0004567', bankName: 'SBI', panPhoto: docs[0], aadhaarFront: docs[1], aadhaarBack: docs[2], consent: true } });
   const appr = await call('POST', `/platform/vendors/${vId}/kyc`, { token: T, body: { decision: 'approved' } });

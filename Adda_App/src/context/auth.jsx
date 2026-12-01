@@ -95,13 +95,13 @@ export function AuthProvider({ children, onSessionExpired }) {
   );
 
   /**
-   * Phone + password sign-in with the Member / Vendor switch. The server refuses a mismatch with
+   * Email + password sign-in with the Member / Vendor switch. The server refuses a mismatch with
    * 403 ACCOUNT_TYPE_MISMATCH (no session is created); `err.accountType` then holds the other type.
    */
   const signIn = useCallback(
-    async (phone, password, accountType) => {
+    async (email, password, accountType) => {
       try {
-        const result = await api('/auth/resident/login', { method: 'POST', auth: false, body: { phone: normalizePhone(phone), password, deviceName: 'NIVASA app', ...(accountType && { accountType }) } });
+        const result = await api('/auth/resident/login', { method: 'POST', auth: false, body: { email: email.trim().toLowerCase(), password, deviceName: 'NIVASA app', ...(accountType && { accountType }) } });
         await finishSignIn(result);
       } catch (err) {
         if (err?.code === 'ACCOUNT_TYPE_MISMATCH') err.accountType = accountType === 'vendor' ? 'member' : 'vendor';
@@ -113,10 +113,11 @@ export function AuthProvider({ children, onSessionExpired }) {
 
   /** Sign-up. Vendors may also send their shop name and shop location ({lat,lng,label?}). */
   const register = useCallback(
-    async ({ name, phone, password, accountType = 'member', shopName, location }) => {
+    async ({ name, email, phone, password, accountType = 'member', shopName, location }) => {
       const vendor = accountType === 'vendor';
       const body = {
         name: name.trim(),
+        email: email.trim().toLowerCase(),
         phone: normalizePhone(phone),
         password,
         accountType,

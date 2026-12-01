@@ -34,6 +34,8 @@ const PSettings = page(() => import('./pages/platform/Settings.jsx'));
 const PAudit = page(() => import('./pages/platform/Audit.jsx'));
 const PSecurity = page(() => import('./pages/platform/Security.jsx'));
 const PSubAdmins = page(() => import('./pages/platform/SubAdmins.jsx'));
+const PMyEarnings = page(() => import('./pages/platform/MyEarnings.jsx'));
+const PSubAdminPayouts = page(() => import('./pages/platform/SubAdminPayouts.jsx'));
 
 // Society workspace (the society-admin screens, acting on the chosen society)
 const SDashboard = page(() => import('./pages/society/Dashboard.jsx'));
@@ -96,6 +98,8 @@ const platformRoutes = [
   ['settings', PSettings, 'settings'],
   ['audit', PAudit, 'audit'],
   ['subadmins', PSubAdmins, 'owner'],
+  ['subadmin-payouts', PSubAdminPayouts, 'owner'],
+  ['my-earnings', PMyEarnings, 'subadmin'],
   ['security', PSecurity, 'self'],
 ];
 const societyRoutes = [

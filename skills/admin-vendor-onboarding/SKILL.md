@@ -18,7 +18,10 @@ Contract: `docs/backend/API.md` → "Master Admin: add vendors + KYC on their be
    3 different document photos) + `vendorConsent: true` (the admin confirms the vendor agreed). Numbers are stored
    AES-256-GCM encrypted, responses are masked, documents stay private (purpose `kyc`) and are moved to the vendor.
    Documents must be uploads by **this** admin (or already on this vendor) — never someone else's.
-4. **Approve now** (`approve: true`) = KYC `approved` with `reviewedBy` = the admin, and the Cashfree Easy Split payout
+4. **Owner only:** rates (commission / member discount), `approve: true`, KYC approve and every Cashfree action → 403
+   `OWNER_ONLY` for sub-admins; the panel hides those fields (`vendorPayload(v, kyc, { owner })`, `KycDetailsForm
+   allowApprove`). The owner can give the sub-admin who added the vendor a share of NIVASA's net (`skills/subadmin-earnings`).
+   **Approve now** (`approve: true`) = KYC `approved` with `reviewedBy` = the admin, and the Cashfree Easy Split payout
    account is created from those details when Cashfree is configured (status shown on the vendor page). Otherwise the
    KYC is `pending` and goes through the normal review queue. An approved KYC can't be overwritten (409
    `KYC_APPROVED`) — reject it first.

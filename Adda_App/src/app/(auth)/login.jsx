@@ -8,24 +8,24 @@ import { AccountTypePicker } from '../../components/AccountTypePicker';
 import { TextLink } from '../../components/ui';
 import { useAuth } from '../../context/auth';
 import { useAction } from '../../hooks/useApi';
-import { isValidPhone, PHONE_INPUT_MAX, phoneError, phoneInput } from '../../lib/validation';
+import { emailError, isValidEmail } from '../../lib/validation';
 import { colors } from '../../theme';
 
 export default function Login() {
   const { signIn } = useAuth();
   const [accountType, setAccountType] = useState('member');
-  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState({});
   const [formError, setFormError] = useState(null);
 
   const [submit, busy] = useAction(async () => {
-    const next = { phone: phoneError(phone), password: password ? null : 'Enter your password' };
+    const next = { email: emailError(email), password: password ? null : 'Enter your password' };
     setErrors(next);
     setFormError(null);
-    if (next.phone || next.password) return;
+    if (next.email || next.password) return;
     try {
-      await signIn(phone, password, accountType);
+      await signIn(email, password, accountType);
       // The navigator moves to the right area automatically once the session is set.
     } catch (err) {
       if (err.code === 'ACCOUNT_TYPE_MISMATCH') {
@@ -49,26 +49,28 @@ export default function Login() {
         </View>
       }
     >
-      <AuthHeading lead="Welcome back" strong="" sub="Sign in with your mobile number and password." />
+      <AuthHeading lead="Welcome back" strong="" sub="Sign in with your email and password." />
       <View style={{ gap: 14, marginTop: 18 }}>
         <AccountTypePicker compact value={accountType} onChange={(t) => (setAccountType(t), setFormError(null))} />
         <LineField
-          label="Mobile number"
-          icon="phone-portrait-outline"
-          prefix="+91"
-          value={phone}
+          label="Email"
+          icon="mail-outline"
+          value={email}
           onChangeText={(v) => {
-            setPhone(phoneInput(v));
-            if (errors.phone) setErrors((e) => ({ ...e, phone: null }));
+            setEmail(v);
+            if (errors.email) setErrors((e) => ({ ...e, email: null }));
           }}
-          keyboardType="number-pad"
-          maxLength={PHONE_INPUT_MAX}
-          autoComplete="tel"
-          textContentType="telephoneNumber"
-          placeholder="10-digit mobile number"
-          valid={isValidPhone(phone)}
-          error={errors.phone}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
+          textContentType="username"
+          placeholder="name@example.com"
+          maxLength={200}
+          valid={isValidEmail(email)}
+          error={errors.email}
           returnKeyType="next"
+          testID="login-email"
         />
         <LineField
           label="Password"

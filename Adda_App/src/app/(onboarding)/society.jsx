@@ -40,7 +40,7 @@ export default function SocietySearch() {
   }, [q, reloadKey]);
 
   const confirmSignOut = async () => {
-    if (await confirm({ title: 'Sign out?', message: 'You can sign back in any time with your mobile number and password.', confirmText: 'Sign out', destructive: true })) signOut();
+    if (await confirm({ title: 'Sign out?', message: user?.email ? 'You can sign back in any time with your email and password.' : 'Your account has no email yet. Add one in Edit profile first — NIVASA signs in with email and password.', confirmText: 'Sign out', destructive: true })) signOut();
   };
 
   return (

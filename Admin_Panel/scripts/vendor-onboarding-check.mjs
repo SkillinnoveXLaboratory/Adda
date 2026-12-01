@@ -117,7 +117,7 @@ ok('vendor token cannot add vendors → 401/403', [401, 403].includes((await cal
 ok('vendor token cannot use admin uploads → 401/403', [401, 403].includes((await upload(V, 'kyc')).status));
 
 // ---------------------------------------------------------------- foreign documents
-const vr = await call('POST', '/auth/resident/register', { body: { phone: phoneFor(3), name: `Self vendor ${RUN}`, password: PASSWORD, accountType: 'vendor' } });
+const vr = await call('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: phoneFor(3), name: `Self vendor ${RUN}`, password: PASSWORD, accountType: 'vendor' } });
 const SV = vr.body?.accessToken;
 const theirDoc = (await upload(SV, 'kyc', '/uploads')).body?._id;
 const d2 = await docs(T);
@@ -132,7 +132,7 @@ ok('admin enters KYC (no approve) → pending review', k2.status === 200 && k2.b
 const appr = await call('POST', `/platform/vendors/${v2.body?._id}/kyc`, { token: T, body: { decision: 'approved' } });
 ok('normal approve works on admin-entered KYC', appr.status === 200 && appr.body?.kycStatus === 'approved', appr.status);
 ok('editing approved KYC → 409 KYC_APPROVED', code(await call('PUT', `/platform/vendors/${v2.body?._id}/kyc-details`, { token: T, body: kycOf(await docs(T)) })) === 'KYC_APPROVED');
-ok('kyc-details on a member → 404', (await call('PUT', `/platform/vendors/${(await call('POST', '/auth/resident/register', { body: { phone: phoneFor(6), name: 'Member', password: PASSWORD } })).body?.user?._id}/kyc-details`, { token: T, body: kycOf(await docs(T)) })).status === 404);
+ok('kyc-details on a member → 404', (await call('PUT', `/platform/vendors/${(await call('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: phoneFor(6), name: 'Member', password: PASSWORD } })).body?.user?._id}/kyc-details`, { token: T, body: kycOf(await docs(T)) })).status === 404);
 
 // ---------------------------------------------------------------- sub-admins
 const mkSub = async (n, permissions) => {

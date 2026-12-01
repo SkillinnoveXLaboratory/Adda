@@ -818,6 +818,9 @@ const vendorProfileSchema = new Schema$3(
     memberDiscountBps: { type: Number, min: 0, max: 10000, default: 0 },
     // Set when a Master Admin / sub-admin created the vendor or typed in the KYC (skills/admin-vendor-onboarding).
     createdBy: { type: ObjectId$3, ref: 'User' },
+    // Owner only: share of NIVASA's net (commission − member discount) earned by the sub-admin who added this vendor
+    // (skills/subadmin-earnings). Copied onto each payment when it is recorded, so later changes never rewrite history.
+    subAdminShareBps: { type: Number, min: 0, max: 10000, default: 0 },
     kycSubmittedBy: { type: ObjectId$3, ref: 'User' },
     // Cashfree Easy Split vendor account (created on KYC approval) — needed for online payments to this vendor.
     payout: {
@@ -891,11 +894,16 @@ const serviceBookingSchema = new Schema$3(
       commissionPaise: Number,
       netToPlatformPaise: Number,
       vendorEarningsPaise: Number,
+      // Sub-admin share of netToPlatform (vendor added by a sub-admin), fixed with the payment.
+      subAdmin: { type: ObjectId$3, ref: 'User' },
+      subAdminShareBps: Number,
+      subAdminSharePaise: Number,
     },
   },
   { timestamps: true },
 );
 serviceBookingSchema.index({ vendor: 1, status: 1, createdAt: -1 });
+serviceBookingSchema.index({ 'payment.subAdmin': 1, 'payment.status': 1 }, { partialFilterExpression: { 'payment.subAdmin': { $exists: true } } });
 serviceBookingSchema.index({ customer: 1, createdAt: -1 });
 serviceBookingSchema.index({ offer: 1, customer: 1, status: 1 });
 const ServiceBooking = model$3('ServiceBooking', serviceBookingSchema);
@@ -1105,15 +1113,50 @@ const productOrderSchema = new mongoose.Schema(
       commissionPaise: Number,
       netToPlatformPaise: Number,
       vendorEarningsPaise: Number,
+      subAdmin: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      subAdminShareBps: Number,
+      subAdminSharePaise: Number,
     },
   },
   { timestamps: true },
 );
 productOrderSchema.index({ vendor: 1, status: 1, createdAt: -1 });
+productOrderSchema.index({ 'payment.subAdmin': 1, 'payment.status': 1 }, { partialFilterExpression: { 'payment.subAdmin': { $exists: true } } });
 productOrderSchema.index({ customer: 1, createdAt: -1 });
 productOrderSchema.index({ status: 1, createdAt: 1 });
 productOrderSchema.index({ vendor: 1, 'payment.status': 1, 'payment.paidAt': -1 });
 const ProductOrder = mongoose.model('ProductOrder', productOrderSchema);
+
+/**
+ * Sub-admin withdrawal request (skills/subadmin-earnings). The owner pays it outside NIVASA (bank transfer / UPI) and
+ * marks it paid with the reference — that is what takes the money out of the sub-admin's wallet. Never edited after a
+ * decision; one open request per sub-admin (unique partial index).
+ */
+const subAdminPayoutSchema = new mongoose.Schema(
+  {
+    subAdmin: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    amountPaise: { type: Number, required: true, min: 100, validate: { validator: Number.isInteger, message: 'Amount must be whole paise' } },
+    status: { type: String, enum: ['requested', 'paid', 'rejected'], default: 'requested' },
+    payTo: {
+      method: { type: String, enum: ['bank', 'upi'], required: true },
+      accountHolder: { type: String, maxlength: 120 },
+      accountEnc: { type: String, select: false },
+      accountLast4: String,
+      ifsc: String,
+      upiId: { type: String, maxlength: 100 },
+    },
+    note: { type: String, maxlength: 300 },
+    reference: { type: String, maxlength: 100 },
+    decisionNote: { type: String, maxlength: 300 },
+    decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    decidedAt: Date,
+  },
+  { timestamps: true },
+);
+subAdminPayoutSchema.index({ subAdmin: 1, createdAt: -1 });
+subAdminPayoutSchema.index({ status: 1, createdAt: -1 });
+subAdminPayoutSchema.index({ subAdmin: 1 }, { unique: true, partialFilterExpression: { status: 'requested' } });
+const SubAdminPayout = mongoose.model('SubAdminPayout', subAdminPayoutSchema);
 
 
 const { Schema: Schema$2, model: model$2 } = mongoose;
@@ -1871,18 +1914,20 @@ function assertResidentPasswordLogin() {
 }
 
 /** Interim resident registration (phone + password). Never takes over an existing account. */
-async function registerResidentWithPassword(phone, name, password, accountType = 'member', shop = {}) {
+async function registerResidentWithPassword(phone, email, name, password, accountType = 'member', shop = {}) {
   assertResidentPasswordLogin();
   validatePasswordStrength(password);
   if (await User.exists({ phone })) throw conflict('An account with this mobile number already exists. Sign in instead.', 'ACCOUNT_EXISTS');
-  const user = await User.create({ phone, name, accountType, passwordHash: await hashPassword(password) });
+  if (await User.exists({ email })) throw conflict('An account with this email already exists. Sign in instead.', 'EMAIL_EXISTS');
+  const user = await User.create({ phone, email, name, accountType, passwordHash: await hashPassword(password) });
   // Vendors may give their shop name and location at sign-up (both optional; editable later in Shop settings).
   if (accountType === 'vendor') await VendorProfile.create({ user: user._id, businessName: shop.shopName || name, ...(shop.shopName ? { shopName: shop.shopName } : {}), ...locationFields(shop.location) });
   return user;
 }
 
-async function residentPasswordLogin(phone, password) {
+async function residentPasswordLogin({ email, phone }, password) {
   assertResidentPasswordLogin();
+  if (email) return passwordLogin({ email }, password, 'Incorrect email or password.');
   return passwordLogin({ phone }, password, 'Incorrect mobile number or password.');
 }
 
@@ -2156,9 +2201,9 @@ async function logoutAll(req, res) {
 
 /** Interim resident sign-up / sign-in without SMS (enabled by RESIDENT_PASSWORD_LOGIN). Members and vendors both use the app. */
 async function residentRegister(req, res) {
-  const { phone, name, password, accountType, deviceName, shopName, location } = req.valid.body;
+  const { phone, email: mail, name, password, accountType, deviceName, shopName, location } = req.valid.body;
   if (accountType !== 'vendor' && (shopName || location)) throw badRequest('Shop name and location are for vendor accounts only.');
-  const user = await registerResidentWithPassword(phone, name, password, accountType, { shopName, location });
+  const user = await registerResidentWithPassword(phone, mail, name, password, accountType, { shopName, location });
   const tokens = await createSession(user, 'mobile', { ...meta(req), deviceName });
   res.status(201).json({ ...tokens, isNewUser: true, ...(await profilePayload(user)) });
 }
@@ -2166,12 +2211,15 @@ async function residentRegister(req, res) {
 const ACCOUNT_TYPE_LABEL = { member: 'a member', vendor: 'a vendor' };
 
 async function residentLogin(req, res) {
-  const { phone, password, deviceName, accountType } = req.valid.body;
-  const user = await residentPasswordLogin(phone, password);
+  const { email: mail, phone, password, deviceName, accountType } = req.valid.body;
+  const user = await residentPasswordLogin({ email: mail, phone }, password);
+  // Email is shared with the panels: Master Admin accounts and gate staff never get a member / vendor app session.
+  if (user.platformRole && user.platformRole !== 'user') throw forbidden('This is a NIVASA admin account. Sign in to Master Admin instead.', 'NOT_RESIDENT_ACCOUNT');
+  if (!user.phone && (await SocietyStaff.exists({ user: user._id, role: 'gateman' }))) throw forbidden('This is a gate staff account. Choose "Gate staff" to sign in.', 'NOT_RESIDENT_ACCOUNT');
   // Member / Vendor switch on the sign-in screen: the wrong choice is refused with a clear message.
   const actual = user.accountType || 'member';
   if (accountType && accountType !== actual) {
-    throw new AppError(403, 'ACCOUNT_TYPE_MISMATCH', `This mobile number belongs to ${ACCOUNT_TYPE_LABEL[actual]} account. Choose "${actual === 'vendor' ? 'Vendor' : 'Member'}" to sign in.`);
+    throw new AppError(403, 'ACCOUNT_TYPE_MISMATCH', `This ${mail ? 'email' : 'mobile number'} belongs to ${ACCOUNT_TYPE_LABEL[actual]} account. Choose "${actual === 'vendor' ? 'Vendor' : 'Member'}" to sign in.`);
   }
   const tokens = await createSession(user, 'mobile', { ...meta(req), deviceName });
   res.json({ ...tokens, isNewUser: false, ...(await profilePayload(user)) });
@@ -4458,8 +4506,11 @@ const otpVerify = z.object({ phone, challengeId: objectId, code: z.string().rege
 const refresh = z.object({ refreshToken: z.string().min(20).max(200) });
 const adminLogin = z.object({ email, password: z.string().min(1).max(200) });
 const changePasswordBody = z.object({ currentPassword: z.string().min(1).max(200), newPassword: z.string().min(10).max(200) });
-const residentRegisterBody = z.object({ phone, name: text(120, 2), password: z.string().min(10).max(200), accountType: z.enum(['member', 'vendor']).default('member'), deviceName: optText(120), shopName: text(80, 2).optional(), location: geoInput.optional() });
-const residentLoginBody = z.object({ phone, password: z.string().min(1).max(200), deviceName: optText(120), accountType: z.enum(['member', 'vendor']).optional() });
+const residentRegisterBody = z.object({ phone, email, name: text(120, 2), password: z.string().min(10).max(200), accountType: z.enum(['member', 'vendor']).default('member'), deviceName: optText(120), shopName: text(80, 2).optional(), location: geoInput.optional() });
+// Members and vendors sign in with email + password. `phone` is still accepted for app builds released before email sign-in.
+const residentLoginBody = z
+  .object({ email: email.optional(), phone: phone.optional(), password: z.string().min(1).max(200), deviceName: optText(120), accountType: z.enum(['member', 'vendor']).optional() })
+  .refine((v) => v.email || v.phone, { message: 'Enter your email address', path: ['email'] });
 const gateLoginBody = z.object({ email, password: z.string().min(1).max(200), deviceName: optText(120) });
 const geocodeQuery = z.object({ q: z.string().trim().min(3, 'Type at least 3 characters to search').max(120, 'Search text is too long') });
 const geocodeReverseQuery = z.object({ lat: z.coerce.number().min(-90).max(90), lng: z.coerce.number().min(-180).max(180) });
@@ -4811,6 +4862,20 @@ function offerPricing(pricePaise, priceType, rates) {
 }
 
 const presentRates = (p) => ({ commissionPercent: (p?.commissionBps || 0) / 100, memberDiscountPercent: (p?.memberDiscountBps || 0) / 100 });
+
+/**
+ * Sub-admin share of one payment (skills/subadmin-earnings): when the vendor was added by a sub-admin and the owner set
+ * a share, the sub-admin earns `round(net × share%)` of NIVASA's net (commission − member discount). Returned fields
+ * are stored on `payment` with the rest of the settlement; nothing when there is no share or no net.
+ */
+async function subAdminShareFor(vendorId, netToPlatformPaise) {
+  if (!(netToPlatformPaise > 0)) return {};
+  const p = await VendorProfile.findOne({ user: vendorId }).select('createdBy subAdminShareBps').lean();
+  if (!p?.createdBy || !(p.subAdminShareBps > 0)) return {};
+  if (!(await User.exists({ _id: p.createdBy, platformRole: 'sub_admin' }))) return {};
+  return { subAdmin: p.createdBy, subAdminShareBps: p.subAdminShareBps, subAdminSharePaise: Math.round((netToPlatformPaise * p.subAdminShareBps) / 10_000) };
+}
+const withSubAdminShare = async (vendorId, payment) => ({ ...payment, ...(await subAdminShareFor(vendorId, payment.netToPlatformPaise)) });
 const logoOut = (m) => (m?._id && m.mimeType ? { _id: m._id, url: mediaUrl(m) } : null);
 
 /** Vendor profiles (shop + rates) for a page of services, in one query. */
@@ -5563,10 +5628,11 @@ async function markBookingPaid(req, res) {
   }
   const netToPlatformPaise = commissionPaise - discountPaise;
   const vendorEarningsPaise = amountPaise - netToPlatformPaise;
+  const share = await subAdminShareFor(req.user._id, netToPlatformPaise);
   const b = await ServiceBooking.findOneAndUpdate(
     { _id: req.valid.params.id, vendor: req.user._id, status: 'completed', 'payment.status': { $ne: 'paid' } },
     {
-      $set: { payment: { status: 'paid', method: 'cash', amountPaise, paidAt: now, markedBy: req.user._id, note, discountPaise, grossPaise, commissionBps, commissionPaise, netToPlatformPaise, vendorEarningsPaise } },
+      $set: { payment: { status: 'paid', method: 'cash', amountPaise, paidAt: now, markedBy: req.user._id, note, discountPaise, grossPaise, commissionBps, commissionPaise, netToPlatformPaise, vendorEarningsPaise, ...share } },
       $push: { timeline: { status: 'paid', note: `Paid in cash: ₹${(amountPaise / 100).toFixed(2)}`, by: req.user._id, at: now } },
     },
     { returnDocument: 'after' },
@@ -5953,8 +6019,18 @@ async function applyAdminKyc(req, profile, vendorUserId, k) {
 const handOverKycDocs = (docs, vendorUserId, profileId) => UploadedMedia.updateMany({ _id: { $in: docs } }, { owner: vendorUserId, attachedTo: `VendorProfile:${profileId}` });
 
 /** Master Admin (or a sub-admin with vendors.manage) creates a vendor account with shop, rates and optional KYC. */
+/**
+ * Sub-admins add vendors and type in KYC, but the owner alone sets NIVASA's rates and approves KYC (approval creates
+ * the Cashfree payout account). Checked on the server; the panel hides those controls for sub-admins.
+ */
+function assertOwnerOnly(req, what) {
+  if (req.user?.platformRole !== 'super_admin') throw forbidden(`Only the platform owner can ${what}.`, 'OWNER_ONLY');
+}
+
 async function createVendorByAdmin(req, res) {
   const b = req.valid.body;
+  if (b.commissionPercent !== undefined || b.memberDiscountPercent !== undefined) assertOwnerOnly(req, 'set a vendor’s commission and member discount');
+  if (b.kyc?.approve) assertOwnerOnly(req, 'approve KYC (it creates the Cashfree payout account)');
   validatePasswordStrength(b.password);
   if (await User.exists({ phone: b.phone })) throw conflict('An account with this mobile number already exists.', 'ACCOUNT_EXISTS');
   if (await User.exists({ email: b.email })) throw conflict('An account with this email already exists.', 'EMAIL_EXISTS');
@@ -5996,6 +6072,7 @@ async function createVendorByAdmin(req, res) {
 
 /** Admin fills in / replaces a vendor's KYC (not after approval — reject it first to change verified details). */
 async function setVendorKycByAdmin(req, res) {
+  if (req.valid.body.approve) assertOwnerOnly(req, 'approve KYC (it creates the Cashfree payout account)');
   const user = await vendorUser(req.valid.params.id);
   const p = (await VendorProfile.findOne({ user: user._id })) || new VendorProfile({ user: user._id });
   if (p.kycStatus === 'approved') throw conflict('This vendor’s KYC is approved. Reject it first to change verified details.', 'KYC_APPROVED');
@@ -6042,14 +6119,24 @@ async function getVendor(req, res) {
     AdCampaign.countDocuments({ vendor: user._id }),
   ]);
   const settled = await ServiceBooking.aggregate([{ $match: { vendor: user._id, 'payment.status': 'paid' } }, { $group: SETTLEMENT_GROUP }]);
+  const addedBy = profile?.createdBy ? await User.findById(profile.createdBy).select('name platformRole').lean().then((u) => (u ? { _id: u._id, name: u.name || null, role: u.platformRole } : null)) : null;
+  // Sub-admin share (skills/subadmin-earnings): only for vendors a sub-admin added; seen by the owner and that sub-admin.
+  let subAdminShare = null;
+  if (addedBy?.role === 'sub_admin' && (req.user.platformRole === 'super_admin' || String(req.user._id) === String(addedBy._id))) {
+    const m = { $match: { vendor: user._id, 'payment.subAdmin': addedBy._id, 'payment.status': 'paid' } };
+    const g = { $group: { _id: null, s: { $sum: '$payment.subAdminSharePaise' } } };
+    const [sb, so] = await Promise.all([ServiceBooking.aggregate([m, g]), ProductOrder.aggregate([m, g])]);
+    subAdminShare = { subAdmin: { _id: addedBy._id, name: addedBy.name }, sharePercent: (profile.subAdminShareBps || 0) / 100, earnedPaise: (sb[0]?.s || 0) + (so[0]?.s || 0) };
+  }
   res.json({
+    subAdminShare,
     settlement: presentSettlement(settled[0]),
     user: { _id: user._id, name: user.name, phone: maskPhone(user.phone), email: user.email ? maskEmail(user.email) : null, hasEmail: Boolean(user.email), status: user.status, createdAt: user.createdAt, lastLoginAt: user.lastLoginAt },
     profile: presentVendorProfile(profile, 900),
     pricing: presentRates(profile),
     counts: { properties, services, bookings, ads, products: await Product.countDocuments({ vendor: user._id, moderationStatus: { $ne: 'removed' } }), orders: await ProductOrder.countDocuments({ vendor: user._id, status: { $ne: 'awaiting_payment' } }) },
     payout: presentPayout(profile),
-    addedBy: profile?.createdBy ? await User.findById(profile.createdBy).select('name platformRole').lean().then((u) => (u ? { _id: u._id, name: u.name || null, role: u.platformRole } : null)) : null,
+    addedBy,
     kycEnteredBy: profile?.kycSubmittedBy ? await User.findById(profile.kycSubmittedBy).select('name platformRole').lean().then((u) => (u ? { _id: u._id, name: u.name || null, role: u.platformRole } : null)) : null,
     kycAvailable: !!env.kycKey,
   });
@@ -6071,8 +6158,9 @@ async function setVendorPricing(req, res) {
 }
 
 async function decideVendorKyc(req, res) {
-  const user = await vendorUser(req.valid.params.id);
   const { decision, note } = req.valid.body;
+  if (decision === 'approved') assertOwnerOnly(req, 'approve KYC (it creates the Cashfree payout account)');
+  const user = await vendorUser(req.valid.params.id);
   const allowedFrom = decision === 'approved' ? ['pending', 'rejected'] : ['pending', 'approved'];
   const p = await VendorProfile.findOneAndUpdate(
     { user: user._id, kycStatus: { $in: allowedFrom } },
@@ -6855,10 +6943,11 @@ async function bookingPaidOnline(go, info) {
   if (!cur) return 'applied';
   const now = new Date();
   const s = serviceOnlineSettlement(cur, info.amountPaise);
+  const share = await subAdminShareFor(cur.vendor, s.netToPlatformPaise);
   const b = await ServiceBooking.findOneAndUpdate(
     { _id: go.ref, 'payment.status': { $ne: 'paid' } },
     {
-      $set: { payment: { status: 'paid', method: 'online', providerOrderId: go.orderId, amountPaise: info.amountPaise, paidAt: now, markedBy: go.user, ...s } },
+      $set: { payment: { status: 'paid', method: 'online', providerOrderId: go.orderId, amountPaise: info.amountPaise, paidAt: now, markedBy: go.user, ...s, ...share } },
       $push: { timeline: { status: 'paid', note: `Paid online: ${formatINR(info.amountPaise)}`, by: go.user, at: now } },
     },
     { returnDocument: 'after' },
@@ -6894,7 +6983,7 @@ async function orderPaidOnline(go, info) {
   const now = new Date();
   const o = await ProductOrder.findOneAndUpdate(
     { _id: go.ref, 'payment.status': 'unpaid' },
-    { $set: { payment: { status: 'paid', method: 'online', providerOrderId: go.orderId, paidAt: now, ...orderSettlement(cur, info.amountPaise) } } },
+    { $set: { payment: await withSubAdminShare(cur.vendor, { status: 'paid', method: 'online', providerOrderId: go.orderId, paidAt: now, ...orderSettlement(cur, info.amountPaise) }) } },
     { returnDocument: 'after' },
   );
   if (!o) return 'duplicate';
@@ -7778,7 +7867,7 @@ async function vendorOrderAction(req, res) {
   const $set = { status: to };
   if (to === 'delivered' && cur.paymentMethod === 'cod' && cur.payment?.status === 'unpaid') {
     // Pay on delivery: the shop collected the payable amount in cash.
-    $set.payment = { status: 'paid', method: 'cash', paidAt: now, ...orderSettlement(cur, cur.payablePaise) };
+    $set.payment = await withSubAdminShare(cur.vendor, { status: 'paid', method: 'cash', paidAt: now, ...orderSettlement(cur, cur.payablePaise) });
   }
   const o = await ProductOrder.findOneAndUpdate({ _id: cur._id, vendor: req.user._id, status: cur.status }, { $set, $push: { timeline: { status: to, note, by: req.user._id, at: now } } }, { returnDocument: 'after' }).populate(orderPopulate);
   if (!o) throw conflict('This order changed — refresh and try again.', 'INVALID_TRANSITION');
@@ -8762,13 +8851,14 @@ async function overview(_req, res) {
     AdCampaign.countDocuments({ status: 'pending' }),
   ]);
   const body = {
-    counts: { societies, suspended, pendingRegistrations, users, newUsers30d: newUsers, members, pendingMembers, openComplaints, pendingListings, openReports, vendors, pendingKyc, pendingAds },
+    counts: { societies, suspended, pendingRegistrations, users, newUsers30d: newUsers, members, pendingMembers, openComplaints, pendingListings, openReports, vendors, pendingKyc, pendingAds, subAdminPayouts: await SubAdminPayout.countDocuments({ status: 'requested' }) },
     payments30d: payments30.map((p) => ({ channel: p._id.channel, status: p._id.status, totalPaise: p.total, count: p.n })),
     billing: { billedPaise: invoiceTotals[0]?.billed || 0, collectedPaise: invoiceTotals[0]?.collected || 0 },
   };
   // Sidebar badges for sub-admins: drop every number from an area they can't see.
   if (_req.user.platformRole !== 'super_admin') {
     for (const [key, perm] of Object.entries(OVERVIEW_COUNT_PERMS)) if (!platformAllows(_req.user, perm)) delete body.counts[key];
+    delete body.counts.subAdminPayouts; // owner only (Sub-admin payouts page)
     if (!platformAllows(_req.user, 'payments.view')) {
       delete body.payments30d;
       delete body.billing;
@@ -9589,6 +9679,179 @@ platformRouter.put('/settings/:key', requirePlatformPerm('settings.manage'), val
 platformRouter.get('/audit-logs', requirePlatformPerm('audit.view'), page, listAudit);
 platformRouter.get('/payments', requirePlatformPerm('payments.view'), page, listPaymentsPlatform);
 
+// ======================= Sub-admin earnings (skills/subadmin-earnings) =======================
+/** Routes only a sub-admin uses (their own wallet). The owner sees every wallet through owner-only routes. */
+function requireSubAdmin(req, _res, next) {
+  if (req.user?.platformRole !== 'sub_admin') throw forbidden('Only sub-admins have an earnings wallet.', 'SUB_ADMIN_ONLY');
+  next();
+}
+
+const subAdminShareBody = z.object({ sharePercent: percent2 }).strict();
+const withdrawalBody = z
+  .object({
+    amountPaise: z.number().int('Amount must be whole paise').min(100, 'The smallest withdrawal is ₹1'),
+    method: z.enum(['bank', 'upi']),
+    accountHolder: optText(120),
+    accountNumber: z.string().transform(digitsOnly).refine((v) => /^\d{9,18}$/.test(v), 'Enter a valid bank account number (9 to 18 digits)').optional(),
+    ifsc: z.string().trim().toUpperCase().regex(IFSC_RX, 'Enter a valid IFSC, e.g. SBIN0001234').optional(),
+    upiId: z.string().trim().toLowerCase().regex(/^[a-z0-9._-]{2,256}@[a-z][a-z0-9]{1,63}$/, 'Enter a valid UPI ID, e.g. name@okaxis').optional(),
+    note: optText(300),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.method === 'upi' && !v.upiId) ctx.addIssue({ code: 'custom', path: ['upiId'], message: 'Enter your UPI ID' });
+    if (v.method === 'bank') {
+      if (!v.accountHolder || v.accountHolder.length < 2) ctx.addIssue({ code: 'custom', path: ['accountHolder'], message: 'Enter the account holder name' });
+      if (!v.accountNumber) ctx.addIssue({ code: 'custom', path: ['accountNumber'], message: 'Enter the bank account number' });
+      if (!v.ifsc) ctx.addIssue({ code: 'custom', path: ['ifsc'], message: 'Enter the IFSC' });
+    }
+  });
+const payoutDecisionBody = z
+  .object({ decision: z.enum(['paid', 'rejected']), reference: optText(100), note: optText(300) })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.decision === 'paid' && !v.reference) ctx.addIssue({ code: 'custom', path: ['reference'], message: 'Enter the bank / UPI transaction reference (UTR)' });
+    if (v.decision === 'rejected' && !v.note) ctx.addIssue({ code: 'custom', path: ['note'], message: 'Tell the sub-admin why' });
+  });
+
+/** Wallet = shares on payments still paid (a refund drops the share) − withdrawals paid; open request is held back. */
+async function subAdminWallet(uid) {
+  const id = oid(uid);
+  const match = { $match: { 'payment.subAdmin': id, 'payment.status': 'paid' } };
+  const group = { $group: { _id: null, n: { $sum: 1 }, share: { $sum: { $ifNull: ['$payment.subAdminSharePaise', 0] } } } };
+  const [b, o, w] = await Promise.all([
+    ServiceBooking.aggregate([match, group]),
+    ProductOrder.aggregate([match, group]),
+    SubAdminPayout.aggregate([{ $match: { subAdmin: id, status: { $in: ['requested', 'paid'] } } }, { $group: { _id: '$status', sum: { $sum: '$amountPaise' } } }]),
+  ]);
+  const earnedPaise = (b[0]?.share || 0) + (o[0]?.share || 0);
+  const paidOutPaise = w.find((x) => x._id === 'paid')?.sum || 0;
+  const requestedPaise = w.find((x) => x._id === 'requested')?.sum || 0;
+  return { earnedPaise, paidOutPaise, requestedPaise, balancePaise: earnedPaise - paidOutPaise, availablePaise: Math.max(0, earnedPaise - paidOutPaise - requestedPaise), paidJobs: (b[0]?.n || 0) + (o[0]?.n || 0) };
+}
+
+const presentWithdrawal = (p, { reveal = false } = {}) => ({
+  _id: p._id,
+  amountPaise: p.amountPaise,
+  status: p.status,
+  payTo: {
+    method: p.payTo?.method,
+    accountHolder: p.payTo?.accountHolder || null,
+    accountLast4: p.payTo?.accountLast4 || null,
+    ifsc: p.payTo?.ifsc || null,
+    upiId: p.payTo?.upiId || null,
+    // Only the owner, only while the request is open: the full number is needed to make the transfer.
+    ...(reveal && p.payTo?.accountEnc ? { accountNumber: decryptKyc(p.payTo.accountEnc) } : {}),
+  },
+  note: p.note || null,
+  reference: p.reference || null,
+  decisionNote: p.decisionNote || null,
+  decidedAt: p.decidedAt || null,
+  createdAt: p.createdAt,
+  ...(p.subAdmin?.name !== undefined ? { subAdmin: { _id: p.subAdmin._id, name: p.subAdmin.name || null, email: p.subAdmin.email || null } } : {}),
+});
+
+/** Wallet, vendors this sub-admin added (with the owner's share %), recent paid jobs and withdrawals. */
+async function subAdminEarningsPayload(uid) {
+  const id = oid(uid);
+  const pick = 'vendor payment.paidAt payment.netToPlatformPaise payment.subAdminShareBps payment.subAdminSharePaise';
+  const [wallet, profiles, jobs, orders, withdrawals] = await Promise.all([
+    subAdminWallet(id),
+    VendorProfile.find({ createdBy: id }).select('user businessName shopName subAdminShareBps kycStatus').populate('user', 'name').sort({ createdAt: -1 }).limit(200).lean(),
+    ServiceBooking.find({ 'payment.subAdmin': id, 'payment.status': 'paid' }).select(`offerTitle ${pick}`).populate('vendor', 'name').sort({ 'payment.paidAt': -1 }).limit(50).lean(),
+    ProductOrder.find({ 'payment.subAdmin': id, 'payment.status': 'paid' }).select(`title orderNumber ${pick}`).populate('vendor', 'name').sort({ 'payment.paidAt': -1 }).limit(50).lean(),
+    SubAdminPayout.find({ subAdmin: id }).sort({ createdAt: -1 }).limit(50).lean(),
+  ]);
+  const item = (kind, x) => ({ kind, _id: x._id, title: kind === 'order' ? `${x.title} · ${x.orderNumber}` : x.offerTitle, vendor: { _id: x.vendor?._id, name: x.vendor?.name || null }, paidAt: x.payment.paidAt, netToPlatformPaise: x.payment.netToPlatformPaise || 0, sharePercent: (x.payment.subAdminShareBps || 0) / 100, sharePaise: x.payment.subAdminSharePaise || 0 });
+  const items = [...jobs.map((x) => item('booking', x)), ...orders.map((x) => item('order', x))].sort((a, b) => new Date(b.paidAt) - new Date(a.paidAt)).slice(0, 50);
+  return {
+    wallet,
+    vendors: profiles.map((p) => ({ _id: p.user?._id, name: p.user?.name || null, businessName: p.shopName || p.businessName || null, kycStatus: p.kycStatus || null, sharePercent: (p.subAdminShareBps || 0) / 100 })),
+    items,
+    withdrawals: withdrawals.map((w) => presentWithdrawal(w)),
+  };
+}
+
+async function myEarnings(req, res) {
+  res.json(await subAdminEarningsPayload(req.user._id));
+}
+
+async function subAdminEarningsForOwner(req, res) {
+  const u = await User.findOne({ _id: req.valid.params.id, platformRole: 'sub_admin' }).select('name email').lean();
+  if (!u) throw notFound('Sub-admin');
+  res.json({ subAdmin: { _id: u._id, name: u.name, email: u.email }, ...(await subAdminEarningsPayload(u._id)) });
+}
+
+async function requestWithdrawal(req, res) {
+  const b = req.valid.body;
+  if (b.method === 'bank' && !env.kycKey) throw unavailable('Bank withdrawals are not set up on this server yet (KYC_ENCRYPTION_KEY). Use UPI.', 'KYC_UNAVAILABLE');
+  const wallet = await subAdminWallet(req.user._id);
+  if (wallet.requestedPaise > 0) throw conflict('You already have a withdrawal waiting for the owner. Wait until it is paid or rejected.', 'WITHDRAWAL_OPEN');
+  if (b.amountPaise > wallet.availablePaise) throw badRequest(`You can withdraw up to ${formatINR(wallet.availablePaise)}.`);
+  const payTo =
+    b.method === 'upi'
+      ? { method: 'upi', upiId: b.upiId }
+      : { method: 'bank', accountHolder: b.accountHolder, accountEnc: encryptKyc(b.accountNumber), accountLast4: b.accountNumber.slice(-4), ifsc: b.ifsc };
+  let w;
+  try {
+    w = await SubAdminPayout.create({ subAdmin: req.user._id, amountPaise: b.amountPaise, payTo, note: b.note });
+  } catch (err) {
+    if (err?.code === 11000) throw conflict('You already have a withdrawal waiting for the owner.', 'WITHDRAWAL_OPEN');
+    throw err;
+  }
+  await audit(req, { action: 'platform.subadmin_withdrawal_requested', targetType: 'SubAdminPayout', targetId: w._id, summary: `${formatINR(b.amountPaise)} to ${b.method === 'upi' ? b.upiId : `a/c ••${payTo.accountLast4}`}` });
+  res.status(201).json(presentWithdrawal(w.toObject()));
+}
+
+/** Owner: every withdrawal request (open ones first by default) + each sub-admin's wallet. */
+async function listSubAdminPayouts(req, res) {
+  const filter = ['requested', 'paid', 'rejected'].includes(req.query.status) ? { status: req.query.status } : {};
+  const [pageRes, subs] = await Promise.all([
+    pagedFind(SubAdminPayout, filter, req.valid.query, { select: '+payTo.accountEnc', populate: [{ path: 'subAdmin', select: 'name email' }] }),
+    User.find({ platformRole: 'sub_admin' }).select('name email status').sort({ name: 1 }).lean(),
+  ]);
+  const wallets = await Promise.all(subs.map((s) => subAdminWallet(s._id)));
+  res.json({
+    ...pageRes,
+    items: pageRes.items.map((p) => presentWithdrawal(p, { reveal: p.status === 'requested' })),
+    subAdmins: subs.map((s, i) => ({ _id: s._id, name: s.name || null, email: s.email, status: s.status, ...wallets[i] })),
+  });
+}
+
+/** Owner paid the sub-admin outside NIVASA (or refuses). Paid = the amount leaves the wallet. One decision, never edited. */
+async function decideSubAdminPayout(req, res) {
+  const { decision, reference, note } = req.valid.body;
+  const w = await SubAdminPayout.findOneAndUpdate(
+    { _id: req.valid.params.id, status: 'requested' },
+    { $set: { status: decision, reference: decision === 'paid' ? reference : undefined, decisionNote: note, decidedBy: req.user._id, decidedAt: new Date() } },
+    { returnDocument: 'after' },
+  )
+    .populate('subAdmin', 'name email')
+    .lean();
+  if (!w) throw conflict('This withdrawal was already decided — refresh the list.', 'INVALID_TRANSITION');
+  await audit(req, { action: `platform.subadmin_payout_${decision}`, targetType: 'SubAdminPayout', targetId: w._id, summary: `${formatINR(w.amountPaise)} · ${w.subAdmin?.email || ''}${decision === 'paid' ? ` · ref ${reference}` : ` · ${note}`}` });
+  res.json(presentWithdrawal(w));
+}
+
+/** Owner sets the share of NIVASA's net that the sub-admin who added this vendor earns on future payments. */
+async function setVendorSubAdminShare(req, res) {
+  const user = await vendorUser(req.valid.params.id);
+  const p = await VendorProfile.findOne({ user: user._id }).select('createdBy subAdminShareBps').lean();
+  const creator = p?.createdBy ? await User.findOne({ _id: p.createdBy, platformRole: 'sub_admin' }).select('name').lean() : null;
+  if (!creator) throw conflict('This vendor was not added by a sub-admin, so there is no sub-admin share to set.', 'NOT_ADDED_BY_SUBADMIN');
+  const bps = Math.round(req.valid.body.sharePercent * 100);
+  await VendorProfile.updateOne({ _id: p._id }, { $set: { subAdminShareBps: bps } });
+  await audit(req, { action: 'platform.vendor_subadmin_share', targetType: 'User', targetId: user._id, summary: `${creator.name || 'Sub-admin'} gets ${bps / 100}% of NIVASA's net`, changes: { before: (p.subAdminShareBps || 0) / 100, after: bps / 100 } });
+  res.json({ subAdminShare: { subAdmin: { _id: creator._id, name: creator.name || null }, sharePercent: bps / 100 } });
+}
+
+platformRouter.get('/my-earnings', requireSubAdmin, myEarnings);
+platformRouter.post('/my-earnings/withdrawals', requireSubAdmin, validate({ body: withdrawalBody }), requestWithdrawal);
+platformRouter.get('/subadmin-payouts', requireOwner, page, listSubAdminPayouts);
+platformRouter.post('/subadmin-payouts/:id/decision', requireOwner, id, validate({ body: payoutDecisionBody }), decideSubAdminPayout);
+platformRouter.get('/subadmins/:id/earnings', requireOwner, id, subAdminEarningsForOwner);
+platformRouter.patch('/vendors/:id/subadmin-share', requireOwner, id, validate({ body: subAdminShareBody }), setVendorSubAdminShare);
+
 platformRouter.get('/vendors', requirePlatformPerm('vendors.view'), page, listVendors);
 platformRouter.post('/vendors', requirePlatformPerm('vendors.manage'), validate({ body: adminVendorCreate }), createVendorByAdmin);
 platformRouter.post('/vendors/uploads', requirePlatformPerm('vendors.manage'), drainUnreadBody, uploadLimiter, uploadMiddleware, adminVendorUpload);
@@ -9596,7 +9859,7 @@ platformRouter.put('/vendors/:id/kyc-details', requirePlatformPerm('vendors.mana
 platformRouter.get('/vendors/:id', requirePlatformPerm('vendors.view'), id, getVendor);
 platformRouter.post('/vendors/:id/kyc', requirePlatformPerm('vendors.manage'), id, validate({ body: kycDecision }), decideVendorKyc);
 platformRouter.post('/vendors/:id/reveal', requirePlatformPerm('vendors.manage'), id, reason, revealVendorKyc);
-platformRouter.patch('/vendors/:id/pricing', requirePlatformPerm('vendors.manage'), id, validate({ body: vendorPricingBody }), setVendorPricing);
+platformRouter.patch('/vendors/:id/pricing', requireOwner, id, validate({ body: vendorPricingBody }), setVendorPricing);
 platformRouter.get('/ads', requirePlatformPerm('ads.view'), page, listAdsPlatform);
 platformRouter.get('/ads/:id', requirePlatformPerm('ads.view'), id, getAdPlatform);
 platformRouter.post('/ads/:id/review', requirePlatformPerm('ads.manage'), id, validate({ body: adDecision }), decideAd);
@@ -9604,8 +9867,8 @@ platformRouter.get('/service-bookings', requirePlatformPerm('service_bookings.vi
 platformRouter.get('/earnings', requirePlatformPerm('earnings.view'), page, platformEarnings);
 platformRouter.get('/product-orders', requirePlatformPerm('orders.view'), page, listProductOrdersPlatform);
 platformRouter.post('/product-orders/:id/refund-retry', requirePlatformPerm('vendors.manage'), id, platformRetryOrderRefund);
-platformRouter.post('/vendors/:id/payout', requirePlatformPerm('vendors.manage'), id, platformVendorPayout);
-platformRouter.patch('/vendors/:id/payout-details', requirePlatformPerm('vendors.manage'), id, validate({ body: payoutDetailsBody }), setVendorPayoutDetails);
+platformRouter.post('/vendors/:id/payout', requireOwner, id, platformVendorPayout);
+platformRouter.patch('/vendors/:id/payout-details', requireOwner, id, validate({ body: payoutDetailsBody }), setVendorPayoutDetails);
 
 // Sub-admins: owner only, never grantable.
 platformRouter.get('/subadmins', requireOwner, listSubAdmins);

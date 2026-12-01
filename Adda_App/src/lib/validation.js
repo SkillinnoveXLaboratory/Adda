@@ -59,3 +59,8 @@ const VP = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 5, 7, 6, 2, 8, 3, 0, 9, 4], [5, 
 export const aadhaarValid = (v) => /^[2-9]\d{11}$/.test(v) && v.split('').reverse().reduce((c, d, i) => VD[c][VP[i % 8][Number(d)]], 0) === 0;
 /** "123412341234" → "1234 1234 1234" while typing. */
 export const formatAadhaar = (v) => String(v || '').replace(/\D/g, '').slice(0, 12).replace(/(\d{4})(?=\d)/g, '$1 ');
+
+/** Email for member / vendor sign-in and sign-up (the server lower-cases it). */
+export const EMAIL_RX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+export const isValidEmail = (v) => EMAIL_RX.test(String(v || '').trim());
+export const emailError = (v) => (!String(v || '').trim() ? 'Enter your email address' : isValidEmail(v) ? null : 'Enter a valid email address, e.g. name@example.com');

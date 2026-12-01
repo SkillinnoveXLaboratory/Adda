@@ -32,7 +32,8 @@ function check(name, ok, detail) {
   console.log(`${ok ? '✓' : '✗'} ${name}${!ok && detail ? ` — ${detail}` : ''}`);
 }
 
-async function call(method, path, { token, body, headers = {} } = {}) {
+async function call(method, path, opts = {}, attempt = 0) {
+  const { token, body, headers = {} } = opts;
   const res = await fetch(`${API}${path}`, {
     method,
     headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
@@ -42,6 +43,11 @@ async function call(method, path, { token, body, headers = {} } = {}) {
   try {
     json = await res.json();
   } catch {}
+  // The API allows 300 requests/min per IP; this suite is long, so wait out a 429 instead of failing a check.
+  if (res.status === 429 && attempt < 6) {
+    await new Promise((r) => setTimeout(r, 15_000));
+    return call(method, path, opts, attempt + 1);
+  }
   return { status: res.status, body: json };
 }
 
@@ -70,7 +76,7 @@ const STAMP = Date.now();
 const phoneFor = (n) => (PHONES[n] ??= `9${String(STAMP + n * 7919).slice(-9)}`);
 // Members and vendors both sign up in the app (/auth/resident/register with accountType).
 async function register(n, name, accountType, extra = {}) {
-  return call('POST', '/auth/resident/register', { body: { phone: phoneFor(n), name, password: 'VendorCheck12345', accountType, ...extra } });
+  return call('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: phoneFor(n), name, password: 'VendorCheck12345', accountType, ...extra } });
 }
 
 /** True when any number anywhere in the object equals n (to prove a value never reaches a member). */
@@ -130,7 +136,7 @@ const vWrong = await call('POST', '/auth/resident/login', { body: { phone: phone
 check('vendor wrong password → 401', vWrong.status === 401 && code(vWrong) === 'INVALID_CREDENTIALS', vWrong.status);
 const vDup = await register(2, 'Dup', 'vendor');
 check('vendor sign-up with a used mobile → 409 ACCOUNT_EXISTS', vDup.status === 409 && code(vDup) === 'ACCOUNT_EXISTS', vDup.status);
-const vWeak = await call('POST', '/auth/resident/register', { body: { phone: phoneFor(42), name: 'Weak', password: 'onlyletterslong', accountType: 'vendor' } });
+const vWeak = await call('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: phoneFor(42), name: 'Weak', password: 'onlyletterslong', accountType: 'vendor' } });
 check('vendor weak password → 400', vWeak.status === 400, vWeak.status);
 const SHOP_LOC = { ...A, label: `Shop A, Test Road ${RUN}` };
 const vShopReg = await register(43, 'Owner Name', 'vendor', { shopName: `Signup Shop ${RUN}`, location: SHOP_LOC });
@@ -433,12 +439,12 @@ check('pricing change is audited (vendor.pricing_updated)', (auditP.body?.items 
 const vlist = await call('GET', `/platform/vendors?q=${encodeURIComponent(`Vendor ${RUN}`)}&limit=50`, { token: T });
 check('vendor list shows the rates', vlist.body?.items?.find((x) => x._id === vId)?.pricing?.commissionPercent === 20, JSON.stringify(vlist.body?.items?.find((x) => x._id === vId)?.pricing));
 check('vendor detail shows the rates', (await call('GET', `/platform/vendors/${vId}`, { token: T })).body?.pricing?.memberDiscountPercent === 50);
-// Sub-admin without vendors.manage can't change pricing.
+// Sub-admins can't change pricing (owner only).
 const helperEmail = `vc.helper.${RUN}@nivasa.local`;
 const helper = await call('POST', '/platform/subadmins', { token: T, body: { name: 'Vendor check helper', email: helperEmail, password: 'Helper2026secure', permissions: ['vendors.view'] } });
 const HT = (await call('POST', '/auth/admin/login', { body: { email: helperEmail, password: 'Helper2026secure' } })).body?.accessToken;
 const hp = await call('PATCH', PR(), { token: HT, body: { commissionPercent: 1 } });
-check('sub-admin with vendors.view only → 403 PERMISSION_DENIED on pricing', helper.status === 201 && hp.status === 403 && code(hp) === 'PERMISSION_DENIED', `${helper.status} ${hp.status} ${code(hp)}`);
+check('sub-admin → 403 OWNER_ONLY on pricing (rates are the owner’s)', helper.status === 201 && hp.status === 403 && code(hp) === 'OWNER_ONLY', `${helper.status} ${hp.status} ${code(hp)}`);
 check('…but can read the vendor with its rates', (await call('GET', `/platform/vendors/${vId}`, { token: HT })).body?.pricing?.commissionPercent === 20);
 await call('POST', `/platform/subadmins/${helper.body?._id}/status`, { token: T, body: { status: 'disabled' } });
 
@@ -575,6 +581,85 @@ check('sort=nearest without a location → 400', (await near('sort=nearest')).st
 // Clearing the shop location removes its services from near me.
 await call('PUT', '/vendor/shop', { token: V3, body: { location: null } });
 check('shop location cleared → its services leave near me', !(await near(`lat=${ME.lat}&lng=${ME.lng}&radiusKm=25&limit=100`)).body?.items?.some((x) => x._id === v3Svc));
+
+// ---------------------------------------------------------------- sub-admin earnings (skills/subadmin-earnings)
+// ₹1,000 service · 20% commission (₹200) · 50% member discount (₹100) → NIVASA net ₹100 → sub-admin share 50% = ₹50.
+const saEmail = `vc.earner.${RUN}@nivasa.local`;
+const saNew = await call('POST', '/platform/subadmins', { token: T, body: { name: `Earner ${RUN}`, email: saEmail, password: 'Helper2026secure', permissions: ['vendors.manage'] } });
+const SA = (await call('POST', '/auth/admin/login', { body: { email: saEmail, password: 'Helper2026secure' } })).body?.accessToken;
+check('owner creates a sub-admin with vendors.manage', saNew.status === 201 && !!SA, saNew.status);
+const v5Email = `vc.v5.${RUN}@nivasa.local`;
+const v5Try = await call('POST', '/platform/vendors', { token: SA, body: { name: `Earner vendor ${RUN}`, phone: phoneFor(31), email: v5Email, password: 'VendorCheck12345', commissionPercent: 20 } });
+check('sub-admin adding a vendor WITH rates → 403 OWNER_ONLY', v5Try.status === 403 && code(v5Try) === 'OWNER_ONLY', `${v5Try.status} ${code(v5Try)}`);
+const v5 = await call('POST', '/platform/vendors', { token: SA, body: { name: `Earner vendor ${RUN}`, phone: phoneFor(31), email: v5Email, password: 'VendorCheck12345', shopName: `Earner Shop ${RUN}` } });
+check('sub-admin adds a vendor (no rates) → 201', v5.status === 201 && v5.body?.pricing?.commissionPercent === 0, `${v5.status} ${v5.body?.error?.message || ''}`);
+const v5Id = v5.body?._id;
+const v5Login = await call('POST', '/auth/resident/login', { body: { email: v5Email.toUpperCase(), password: 'VendorCheck12345', accountType: 'vendor' } });
+check('that vendor signs in to the app with email + password', v5Login.status === 200 && v5Login.body?.user?.accountType === 'vendor', `${v5Login.status} ${code(v5Login)}`);
+const V5 = v5Login.body?.accessToken;
+const d5 = [];
+for (let i = 0; i < 3; i++) d5.push((await upload(V5, 'kyc')).body?._id);
+await call('PUT', '/vendor/kyc', { token: V5, body: { ...kyc, aadhaar: withVerhoeff(`4${String(Date.now()).slice(-10)}`), panPhoto: d5[0], aadhaarFront: d5[1], aadhaarBack: d5[2] } });
+const saApprove = await call('POST', `/platform/vendors/${v5Id}/kyc`, { token: SA, body: { decision: 'approved' } });
+check('sub-admin can’t approve KYC (creates Cashfree account) → 403 OWNER_ONLY', saApprove.status === 403 && code(saApprove) === 'OWNER_ONLY', `${saApprove.status} ${code(saApprove)}`);
+check('owner approves the KYC', (await call('POST', `/platform/vendors/${v5Id}/kyc`, { token: T, body: { decision: 'approved' } })).status === 200);
+check('sub-admin can’t set rates → 403 OWNER_ONLY', code(await call('PATCH', PR(v5Id), { token: SA, body: { commissionPercent: 50 } })) === 'OWNER_ONLY');
+check('sub-admin can’t create/refresh Cashfree → 403 OWNER_ONLY', code(await call('POST', `/platform/vendors/${v5Id}/payout`, { token: SA })) === 'OWNER_ONLY');
+await call('PATCH', PR(v5Id), { token: T, body: { commissionPercent: 20, memberDiscountPercent: 50 } });
+const SH = (vid) => `/platform/vendors/${vid}/subadmin-share`;
+check('sub-admin can’t set their own share → 403 OWNER_ONLY', code(await call('PATCH', SH(v5Id), { token: SA, body: { sharePercent: 90 } })) === 'OWNER_ONLY');
+check('share over 100% → 400', (await call('PATCH', SH(v5Id), { token: T, body: { sharePercent: 101 } })).status === 400);
+const notSub = await call('PATCH', SH(vId), { token: T, body: { sharePercent: 10 } });
+check('share on a vendor not added by a sub-admin → 409 NOT_ADDED_BY_SUBADMIN', notSub.status === 409 && code(notSub) === 'NOT_ADDED_BY_SUBADMIN', `${notSub.status} ${code(notSub)}`);
+const setSh = await call('PATCH', SH(v5Id), { token: T, body: { sharePercent: 50 } });
+check('owner gives the sub-admin 50% of NIVASA’s net', setSh.status === 200 && setSh.body?.subAdminShare?.sharePercent === 50, JSON.stringify(setSh.body));
+const detOwner = await call('GET', `/platform/vendors/${v5Id}`, { token: T });
+check('vendor detail (owner) shows the sub-admin share box data', detOwner.body?.subAdminShare?.sharePercent === 50 && detOwner.body.addedBy?.role === 'sub_admin', JSON.stringify(detOwner.body?.subAdminShare));
+check('vendor detail of an app-registered vendor has no sub-admin share', (await call('GET', `/platform/vendors/${vId}`, { token: T })).body?.subAdminShare === null);
+const w0 = (await call('GET', '/platform/my-earnings', { token: SA })).body?.wallet;
+const svc5 = await approveSvc(await call('POST', '/service-offers', { token: V5, body: { ...offerBody, title: `Earner job ${RUN}`, priceType: 'fixed', pricePaise: 100000, contactPhone: phoneFor(31) } }));
+const b5 = await call('POST', `/service-offers/${svc5}/bookings`, { token: MA, body: { ...bookBody, applyDiscount: true } });
+await call('POST', `/vendor/bookings/${b5.body?._id}/accept`, { token: V5, body: {} });
+await call('POST', `/vendor/bookings/${b5.body?._id}/complete`, { token: V5, body: {} });
+const p5 = await call('POST', `/vendor/bookings/${b5.body?._id}/mark-paid`, { token: V5, body: { amountPaise: 90000 } });
+check('paid ₹900 → NIVASA net ₹100', p5.status === 200 && p5.body?.payment?.netToPlatformPaise === 10000, JSON.stringify(p5.body?.payment));
+const mb5 = (await call('GET', '/service-bookings', { token: MA })).body?.items?.find((x) => x._id === b5.body?._id);
+check('member and vendor never see the sub-admin share', !JSON.stringify(mb5 || {}).includes('subAdmin') && !JSON.stringify(p5.body || {}).includes('subAdmin'));
+const me1 = await call('GET', '/platform/my-earnings', { token: SA });
+const w1 = me1.body?.wallet || {};
+check('sub-admin wallet: earned +₹50 (50% of ₹100), available ₹50', me1.status === 200 && w1.earnedPaise - (w0?.earnedPaise || 0) === 5000 && w1.availablePaise === 5000 && w1.balancePaise === 5000, JSON.stringify(w1));
+check('wallet lists the paid job with its share and the vendor with 50%', me1.body?.items?.[0]?.sharePaise === 5000 && me1.body.items[0].netToPlatformPaise === 10000 && me1.body?.vendors?.some((v) => v._id === v5Id && v.sharePercent === 50), JSON.stringify(me1.body?.items?.[0]));
+check('owner has no wallet (/my-earnings → 403)', (await call('GET', '/platform/my-earnings', { token: T })).status === 403);
+check('vendor token on /platform/my-earnings → 401/403', [401, 403].includes((await call('GET', '/platform/my-earnings', { token: V5 })).status));
+// The owner raising the share later never rewrites what was already earned.
+await call('PATCH', SH(v5Id), { token: T, body: { sharePercent: 80 } });
+check('later share change keeps the recorded ₹50', (await call('GET', '/platform/my-earnings', { token: SA })).body?.wallet?.earnedPaise === w1.earnedPaise);
+// Withdrawals: owner pays outside NIVASA and marks it paid.
+const WD = '/platform/my-earnings/withdrawals';
+check('withdraw more than available → 400', (await call('POST', WD, { token: SA, body: { amountPaise: 5001, method: 'upi', upiId: 'earner@okaxis' } })).status === 400);
+check('UPI without an id → 400', (await call('POST', WD, { token: SA, body: { amountPaise: 1000, method: 'upi' } })).status === 400);
+check('bank without IFSC → 400', (await call('POST', WD, { token: SA, body: { amountPaise: 1000, method: 'bank', accountHolder: 'Earner', accountNumber: '123456789012' } })).status === 400);
+check('fractional paise → 400', (await call('POST', WD, { token: SA, body: { amountPaise: 10.5, method: 'upi', upiId: 'earner@okaxis' } })).status === 400);
+const wr = await call('POST', WD, { token: SA, body: { amountPaise: 5000, method: 'bank', accountHolder: 'Earner Sub', accountNumber: '123456789012', ifsc: 'hdfc0000001', note: 'November' } });
+check('sub-admin requests ₹50 to a bank account → 201, number masked', wr.status === 201 && wr.body?.status === 'requested' && wr.body.payTo?.accountLast4 === '9012' && !JSON.stringify(wr.body).includes('123456789012'), JSON.stringify(wr.body));
+const wr2 = await call('POST', WD, { token: SA, body: { amountPaise: 100, method: 'upi', upiId: 'earner@okaxis' } });
+check('second open request → 409 WITHDRAWAL_OPEN', wr2.status === 409 && code(wr2) === 'WITHDRAWAL_OPEN', `${wr2.status} ${code(wr2)}`);
+check('wallet holds the request: available ₹0, balance still ₹50', await (async () => { const w = (await call('GET', '/platform/my-earnings', { token: SA })).body?.wallet; return w?.availablePaise === 0 && w.requestedPaise === 5000 && w.balancePaise === 5000; })());
+check('sub-admin can’t list or decide payouts → 403', (await call('GET', '/platform/subadmin-payouts', { token: SA })).status === 403 && (await call('POST', `/platform/subadmin-payouts/${wr.body?._id}/decision`, { token: SA, body: { decision: 'paid', reference: 'X' } })).status === 403);
+const pl = await call('GET', '/platform/subadmin-payouts?status=requested', { token: T });
+const plRow = pl.body?.items?.find((x) => x._id === wr.body?._id);
+check('owner sees the open request with the full account number to pay', pl.status === 200 && plRow?.payTo?.accountNumber === '123456789012' && plRow.payTo.ifsc === 'HDFC0000001' && plRow.subAdmin?.email === saEmail, JSON.stringify(plRow));
+check('owner sees each sub-admin’s wallet', pl.body?.subAdmins?.find((s) => s.email === saEmail)?.requestedPaise === 5000);
+check('mark paid without the reference → 400', (await call('POST', `/platform/subadmin-payouts/${wr.body?._id}/decision`, { token: T, body: { decision: 'paid' } })).status === 400);
+const paidW = await call('POST', `/platform/subadmin-payouts/${wr.body?._id}/decision`, { token: T, body: { decision: 'paid', reference: 'UTR123456789' } });
+check('owner marks it paid with the UTR → 200', paidW.status === 200 && paidW.body?.status === 'paid' && paidW.body.reference === 'UTR123456789' && !paidW.body.payTo?.accountNumber, JSON.stringify(paidW.body));
+check('deciding twice → 409', (await call('POST', `/platform/subadmin-payouts/${wr.body?._id}/decision`, { token: T, body: { decision: 'rejected', note: 'again' } })).status === 409);
+const w2 = (await call('GET', '/platform/my-earnings', { token: SA })).body;
+check('wallet after payout: balance ₹0, paid out ₹50, request shows paid', w2?.wallet?.balancePaise === 0 && w2.wallet.paidOutPaise === 5000 && w2.withdrawals?.[0]?.status === 'paid' && w2.withdrawals[0].reference === 'UTR123456789', JSON.stringify(w2?.wallet));
+check('owner reads that sub-admin’s earnings', (await call('GET', `/platform/subadmins/${saNew.body?._id}/earnings`, { token: T })).body?.wallet?.paidOutPaise === 5000);
+const payLog = await call('GET', '/platform/audit-logs?action=platform.subadmin_payout_paid&limit=10', { token: T });
+check('payout is audited (platform.subadmin_payout_paid)', (payLog.body?.items || []).some((a) => a.targetId === wr.body?._id));
+await call('POST', `/platform/subadmins/${saNew.body?._id}/status`, { token: T, body: { status: 'disabled' } });
 
 
 console.log(`\n${passed} passed, ${failed.length} failed`);

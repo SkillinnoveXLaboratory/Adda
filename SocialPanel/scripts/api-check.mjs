@@ -309,13 +309,13 @@ async function main() {
   // ------------------------------------------------------------------ residents
   head('Residents & memberships');
   const r1Phone = randPhone();
-  const r1 = await expect('resident register', 201, 'POST', '/auth/resident/register', { body: { phone: r1Phone, name: 'Rahul Verma', password: PASSWORD } });
+  const r1 = await expect('resident register', 201, 'POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: r1Phone, name: 'Rahul Verma', password: PASSWORD } });
   const R1 = r1.accessToken;
   const pubBld = await expect('public buildings', 200, 'GET', `/public/societies/${societyId}/buildings`);
   ok('public buildings list', pubBld?.buildings?.length >= 2, pubBld);
   const m1 = await expect('join', 201, 'POST', '/memberships', { token: R1, body: { societyId, buildingId: bA._id, flatNumber: 'A-101', residentType: 'owner' } });
   ok('membership pending', m1?.status === 'pending', m1);
-  const r2 = await expect('resident 2 register', 201, 'POST', '/auth/resident/register', { body: { phone: randPhone(), name: 'Priya Nair', password: PASSWORD } });
+  const r2 = await expect('resident 2 register', 201, 'POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: randPhone(), name: 'Priya Nair', password: PASSWORD } });
   const R2 = r2.accessToken;
   const m2 = await expect('join 2', 201, 'POST', '/memberships', { token: R2, body: { societyId, buildingId: bA._id, flatNumber: 'A-102', residentType: 'tenant' } });
   await expect('unknown flat', 400, 'POST', '/memberships', { token: R2, body: { societyId, buildingId: bA._id, flatNumber: 'ZZ-999', residentType: 'tenant' } });
@@ -328,7 +328,7 @@ async function main() {
   await expect('approve 2', 200, 'POST', `/society/memberships/${m2._id}/approve`, { token: T, body: {} });
   await expect('suspend', 200, 'POST', `/society/memberships/${m2._id}/suspend`, { token: T, body: { reason: 'Pending verification' } });
   await expect('reactivate', 200, 'POST', `/society/memberships/${m2._id}/approve`, { token: T, body: {} });
-  const r3 = await expect('resident 3 register', 201, 'POST', '/auth/resident/register', { body: { phone: randPhone(), name: 'Sanjay Kulkarni', password: PASSWORD } });
+  const r3 = await expect('resident 3 register', 201, 'POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: randPhone(), name: 'Sanjay Kulkarni', password: PASSWORD } });
   const m3 = await expect('join 3', 201, 'POST', '/memberships', { token: r3.accessToken, body: { societyId, buildingId: bB._id, flatNumber: 'G01', residentType: 'family' } });
   await expect('reject', 200, 'POST', `/society/memberships/${m3._id}/reject`, { token: T, body: { reason: 'Not a resident of this flat' } });
   // (login endpoints share a 20 / 15 min limiter, so resident 3 re-applies instead of registering a 4th user)
@@ -555,7 +555,7 @@ async function main() {
   ok('badge drops to 0 after moderation', ov.counts.pendingListings === 0, ov.counts.pendingListings);
 
   head('Vendor accounts (no society access, platform-moderated listings)');
-  const vReg = await expect('vendor register', 201, 'POST', '/auth/resident/register', { body: { phone: randPhone(), name: `Sharma Services ${RUN}`, password: PASSWORD, accountType: 'vendor' } });
+  const vReg = await expect('vendor register', 201, 'POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: randPhone(), name: `Sharma Services ${RUN}`, password: PASSWORD, accountType: 'vendor' } });
   ok('account type vendor, KYC not submitted', vReg?.user?.accountType === 'vendor' && vReg?.vendor?.kycStatus === 'not_submitted', { user: vReg?.user, vendor: vReg?.vendor });
   const V = vReg.accessToken;
   const vJoin = await expect('vendor requests membership', 403, 'POST', '/memberships', { token: V, body: { societyId, buildingId: bA._id, flatNumber: 'A-201', residentType: 'owner' } });

@@ -178,7 +178,8 @@ export const emptyVendor = () => ({
  * Validates the whole "Add vendor" form → { errors, body }. body is null while anything is invalid.
  * `kyc` is null when "Add KYC now" is off.
  */
-export function vendorPayload(v, kyc) {
+export function vendorPayload(v, kyc, { owner = true } = {}) {
+  // Sub-admins add vendors but the owner alone sets rates and approves KYC: their body never carries either.
   const errors = {};
   if (!lenBetween(v.name, 2, 120)) errors.name = 'Enter the vendor’s full name (2–120 characters)';
   if (blank(v.phone)) errors.phone = 'Enter the vendor’s mobile number';
@@ -193,8 +194,8 @@ export function vendorPayload(v, kyc) {
   if (!blank(v.shopName) && !lenBetween(v.shopName, 2, 80)) errors.shopName = 'Shop name is 2–80 characters';
   const loc = locationPayload(v);
   Object.assign(errors, loc.errors);
-  const commissionPercent = parseRate(v.commissionPercent);
-  const memberDiscountPercent = parseRate(v.memberDiscountPercent);
+  const commissionPercent = owner ? parseRate(v.commissionPercent) : 0;
+  const memberDiscountPercent = owner ? parseRate(v.memberDiscountPercent) : 0;
   if (commissionPercent === null) errors.commissionPercent = PRICING_RATE_ERROR;
   if (memberDiscountPercent === null) errors.memberDiscountPercent = PRICING_RATE_ERROR;
   if (kyc) Object.assign(errors, kycErrors(kyc));
@@ -204,13 +205,12 @@ export function vendorPayload(v, kyc) {
     phone: normalizePhone(v.phone),
     email: String(v.email).trim().toLowerCase(),
     password: v.password,
-    commissionPercent,
-    memberDiscountPercent,
+    ...(owner ? { commissionPercent, memberDiscountPercent } : {}),
   };
   if (!blank(v.shopName)) body.shopName = String(v.shopName).trim();
   if (v.logo?._id) body.logoId = v.logo._id;
   if (loc.location) body.location = loc.location;
-  if (kyc) body.kyc = kycPayload(kyc);
+  if (kyc) body.kyc = { ...kycPayload(kyc), ...(owner ? {} : { approve: false }) };
   return { errors, body };
 }
 

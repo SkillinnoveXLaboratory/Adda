@@ -86,7 +86,7 @@ async function vendorsAndAds(T, { AT, MT }) {
   const vPhone = randPhone();
   const vName = `Vendor ${RUN}`;
   const business = `Sharma Cooling ${RUN}`;
-  const vReg = await expect('register vendor', 201, 'POST', '/auth/resident/register', { body: { phone: vPhone, name: vName, password: PASSWORD, accountType: 'vendor' } });
+  const vReg = await expect('register vendor', 201, 'POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: vPhone, name: vName, password: PASSWORD, accountType: 'vendor' } });
   const V = vReg.accessToken;
   const vId = vReg.user?._id;
   ok('vendor account type + KYC not submitted', vReg.user?.accountType === 'vendor' && vReg.vendor?.kycStatus === 'not_submitted', { user: vReg.user, vendor: vReg.vendor });
@@ -267,7 +267,7 @@ async function pricingAndSettlement(T, { MT }) {
   head('Seed: KYC-approved vendor (app sign-up) publishes services');
   const vPhone = randPhone();
   const vName = `Settle Vendor ${RUN}`;
-  const vReg = await expect('register vendor in the app', 201, 'POST', '/auth/resident/register', { body: { phone: vPhone, name: vName, password: PASSWORD, accountType: 'vendor' } });
+  const vReg = await expect('register vendor in the app', 201, 'POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: vPhone, name: vName, password: PASSWORD, accountType: 'vendor' } });
   const V = vReg.accessToken;
   const vId = vReg.user?._id;
   const docs = [];
@@ -306,7 +306,7 @@ async function pricingAndSettlement(T, { MT }) {
   ok('vendor sees price (= member price), commission, earnings and the rates', vView?.pricing?.vendorPricePaise === 99900 && vView.pricing.memberPricePaise === 99900 && vView.pricing.commissionPaise === 12488 && vView.pricing.commissionPercent === 12.5 && vView.pricing.memberDiscountPercent === 40 && vView.pricing.vendorEarningsPaise === 87412, vView?.pricing);
 
   head('Bookings with and without the member discount');
-  const regM = async (name) => (await expect(`register ${name}`, 201, 'POST', '/auth/resident/register', { body: { phone: randPhone(), name, password: PASSWORD } })).accessToken;
+  const regM = async (name) => (await expect(`register ${name}`, 201, 'POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: randPhone(), name, password: PASSWORD } })).accessToken;
   const MA = await regM(`Discount Member ${RUN}`);
   const MB = await regM(`Full Price Member ${RUN}`);
   const MC = await regM(`Third Member ${RUN}`);
@@ -426,8 +426,8 @@ async function main() {
   ok('4 flats created', flats.items.length === 4, flats.items.map((f) => f.number));
   const p1 = randPhone();
   const p2 = randPhone();
-  const r1 = await expect('resident 1', 201, 'POST', '/auth/resident/register', { body: { phone: p1, name: 'Arjun Sen', password: PASSWORD } });
-  const r2 = await expect('resident 2', 201, 'POST', '/auth/resident/register', { body: { phone: p2, name: 'Mitali Roy', password: PASSWORD } });
+  const r1 = await expect('resident 1', 201, 'POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: p1, name: 'Arjun Sen', password: PASSWORD } });
+  const r2 = await expect('resident 2', 201, 'POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: p2, name: 'Mitali Roy', password: PASSWORD } });
   const m1 = await expect('join 1', 201, 'POST', '/memberships', { token: r1.accessToken, body: { societyId: sid, buildingId: bA._id, flatNumber: flatNo('101').number, residentType: 'owner' } });
   const m2 = await expect('join 2', 201, 'POST', '/memberships', { token: r2.accessToken, body: { societyId: sid, buildingId: bA._id, flatNumber: flatNo('102').number, residentType: 'tenant' } });
 

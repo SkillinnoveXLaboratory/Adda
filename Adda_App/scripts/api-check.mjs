@@ -91,18 +91,28 @@ const poll = await call('POST', '/society/polls', { token: ADM, body: { question
 check('create poll', poll.status === 201, poll.body);
 
 // ---------------------------------------------------------------- resident auth
-section('Resident sign-up / sign-in (phone + password)');
+section('Resident sign-up / sign-in (email + password)');
 const P1 = phone(1);
-const weak = await call('POST', '/auth/resident/register', { body: { name: 'Rahul Sharma', phone: P1, password: 'short' } });
+const E1 = `rahul.${stamp}@check.local`;
+const weak = await call('POST', '/auth/resident/register', { body: { email: E1, name: 'Rahul Sharma', phone: P1, password: 'short' } });
 check('weak password rejected (400)', weak.status === 400);
-const r1 = await call('POST', '/auth/resident/register', { body: { name: 'Rahul Sharma', phone: P1, password: 'Resident12345', deviceName: 'AddaApp' } });
-check('register 201 with tokens + profile', r1.status === 201 && r1.body.accessToken && r1.body.refreshToken && r1.body.user?.name === 'Rahul Sharma' && Array.isArray(r1.body.memberships), r1.body);
-const dup = await call('POST', '/auth/resident/register', { body: { name: 'Someone', phone: P1, password: 'Resident12345' } });
+check('sign-up without email → 400', (await call('POST', '/auth/resident/register', { body: { name: 'Rahul Sharma', phone: P1, password: 'Resident12345' } })).status === 400);
+check('sign-up with a bad email → 400', (await call('POST', '/auth/resident/register', { body: { email: 'rahul@', name: 'Rahul Sharma', phone: P1, password: 'Resident12345' } })).status === 400);
+const r1 = await call('POST', '/auth/resident/register', { body: { email: `  ${E1.toUpperCase()} `, name: 'Rahul Sharma', phone: P1, password: 'Resident12345', deviceName: 'AddaApp' } });
+check('register 201 with tokens + profile, email stored lower-case', r1.status === 201 && r1.body.accessToken && r1.body.refreshToken && r1.body.user?.name === 'Rahul Sharma' && r1.body.user?.email === E1 && Array.isArray(r1.body.memberships), r1.body);
+const dup = await call('POST', '/auth/resident/register', { body: { email: `other.${stamp}@check.local`, name: 'Someone', phone: P1, password: 'Resident12345' } });
 check('duplicate phone → 409 ACCOUNT_EXISTS', dup.status === 409 && dup.body.error?.code === 'ACCOUNT_EXISTS');
-const badLogin = await call('POST', '/auth/resident/login', { body: { phone: P1, password: 'WrongPass1234' } });
-check('wrong password → 401 INVALID_CREDENTIALS', badLogin.status === 401 && badLogin.body.error?.code === 'INVALID_CREDENTIALS');
-const login = await call('POST', '/auth/resident/login', { body: { phone: P1, password: 'Resident12345', deviceName: 'AddaApp' } });
-check('login 200', login.status === 200 && login.body.accessToken);
+const dupE = await call('POST', '/auth/resident/register', { body: { email: E1, name: 'Someone', phone: phone(77), password: 'Resident12345' } });
+check('duplicate email → 409 EMAIL_EXISTS', dupE.status === 409 && dupE.body.error?.code === 'EMAIL_EXISTS', dupE.body);
+const badLogin = await call('POST', '/auth/resident/login', { body: { email: E1, password: 'WrongPass1234' } });
+check('wrong password → 401 INVALID_CREDENTIALS ("email or password")', badLogin.status === 401 && badLogin.body.error?.code === 'INVALID_CREDENTIALS' && /email/i.test(badLogin.body.error?.message), badLogin.body);
+check('unknown email → same 401', (await call('POST', '/auth/resident/login', { body: { email: `nobody.${stamp}@check.local`, password: 'Resident12345' } })).body?.error?.code === 'INVALID_CREDENTIALS');
+check('sign-in with neither email nor phone → 400', (await call('POST', '/auth/resident/login', { body: { password: 'Resident12345' } })).status === 400);
+const adminInApp = await call('POST', '/auth/resident/login', { body: { email: SA_EMAIL, password: SA_PASSWORD } });
+check('Master Admin email in the app → 403 NOT_RESIDENT_ACCOUNT (no session)', adminInApp.status === 403 && adminInApp.body?.error?.code === 'NOT_RESIDENT_ACCOUNT' && !adminInApp.body?.accessToken, adminInApp.body);
+check('old app builds: phone + password still signs in', (await call('POST', '/auth/resident/login', { body: { phone: P1, password: 'Resident12345' } })).status === 200);
+const login = await call('POST', '/auth/resident/login', { body: { email: E1.toUpperCase(), password: 'Resident12345', deviceName: 'AddaApp' } });
+check('login with email (any case) 200', login.status === 200 && login.body.accessToken);
 let R1 = login.body.accessToken;
 const me = await call('GET', '/me', { token: R1 });
 check('GET /me shape (user, needsProfile, memberships)', me.status === 200 && has(me.body, ['user', 'needsProfile', 'memberships']) && me.body.user.phone === P1, me.body);
@@ -129,7 +139,7 @@ check('admin approves', (await call('POST', `/society/memberships/${mem.body._id
 
 // second resident for community interactions
 const P2 = phone(2);
-const r2 = await call('POST', '/auth/resident/register', { body: { name: 'Priya Mehta', phone: P2, password: 'Resident12345' } });
+const r2 = await call('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, name: 'Priya Mehta', phone: P2, password: 'Resident12345' } });
 const R2 = r2.body.accessToken;
 const mem2 = await call('POST', '/memberships', { token: R2, body: { societyId, buildingId: bld.body._id, flatNumber: 'A-102', residentType: 'tenant' } });
 await call('POST', `/society/memberships/${mem2.body._id}/approve`, { token: ADM, body: {} });
@@ -300,7 +310,7 @@ const VD = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 3, 4, 0, 6, 7, 8, 9, 5], [2, 
 const VP = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 5, 7, 6, 2, 8, 3, 0, 9, 4], [5, 8, 0, 3, 7, 9, 6, 1, 4, 2], [8, 9, 1, 6, 0, 4, 3, 5, 2, 7], [9, 4, 5, 3, 1, 2, 6, 8, 7, 0], [4, 2, 8, 6, 5, 7, 3, 9, 0, 1], [2, 7, 9, 3, 8, 0, 6, 4, 1, 5], [7, 0, 4, 6, 9, 1, 3, 2, 5, 8]];
 const aadhaar = (b) => b + [0, 4, 3, 2, 1, 5, 6, 7, 8, 9][b.split('').reverse().reduce((c, d, i) => VD[c][VP[(i + 1) % 8][Number(d)]], 0)];
 async function verifiedVendor(n, name) {
-  const r = await call('POST', '/auth/resident/register', { body: { name, phone: phone(n), password: 'Provider12345', accountType: 'vendor' } });
+  const r = await call('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, name, phone: phone(n), password: 'Provider12345', accountType: 'vendor' } });
   const T = r.body.accessToken;
   const d = [];
   for (let i = 0; i < 3; i += 1) d.push((await fileUpload(T, 'kyc')).body?._id);
@@ -314,7 +324,7 @@ const vApp = await call('POST', '/auth/resident/login', { body: { phone: phone(4
 check('vendor signs in to the member app → 200 + vendor profile', vApp.status === 200 && vApp.body?.user?.accountType === 'vendor' && !!vApp.body?.accessToken && vApp.body?.vendor?.kycStatus === 'approved', vApp.body);
 const vWrongType = await call('POST', '/auth/resident/login', { body: { phone: phone(4), password: 'Provider12345', accountType: 'member' } });
 check('vendor choosing "Member" at sign-in → 403 ACCOUNT_TYPE_MISMATCH', vWrongType.status === 403 && vWrongType.body?.error?.code === 'ACCOUNT_TYPE_MISMATCH', vWrongType.body);
-const vReg = await call('POST', '/auth/resident/register', { body: { name: 'App Vendor', phone: phone(9), password: 'Provider12345', accountType: 'vendor', shopName: 'App Vendor Shop' } });
+const vReg = await call('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, name: 'App Vendor', phone: phone(9), password: 'Provider12345', accountType: 'vendor', shopName: 'App Vendor Shop' } });
 check('vendor sign-up from the app → 201 with shop name', vReg.status === 201 && vReg.body?.user?.accountType === 'vendor' && vReg.body?.vendor?.shopName === 'App Vendor Shop', vReg.body);
 check('public config has no Vendor Panel link', !('vendorPanelUrl' in (cfg.body || {})), cfg.body);
 const VEN = PV.token;

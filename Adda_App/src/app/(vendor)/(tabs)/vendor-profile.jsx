@@ -41,7 +41,7 @@ export default function VendorProfile() {
   const [label, tone] = KYC_BADGE[vendor?.kycStatus || 'not_submitted'];
 
   const logout = async () => {
-    const ok = await confirm({ title: 'Log out?', message: 'You will need your mobile number and password to sign in again.', confirmText: 'Log out', destructive: true });
+    const ok = await confirm({ title: 'Log out?', message: user?.email ? 'You will need your email and password to sign in again.' : 'Your account has no email yet. Add one in Edit profile first — NIVASA signs in with email and password.', confirmText: 'Log out', destructive: true });
     if (ok) await signOut();
   };
 

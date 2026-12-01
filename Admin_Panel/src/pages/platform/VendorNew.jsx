@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { api } from '../../lib/api.js';
+import { useAuth } from '../../lib/auth.jsx';
 import { parseRate } from '../../lib/pricing.js';
 import { focusFirstError } from '../../lib/validation.js';
 import { emptyKyc, emptyVendor, serverErrors, vendorPayload } from '../../lib/vendorOnboarding.js';
@@ -37,6 +38,7 @@ function Section({ step, title, subtitle, children, actions }) {
  */
 export default function VendorNew() {
   const navigate = useNavigate();
+  const { isOwner } = useAuth(); // sub-admins add vendors; rates and KYC approval stay with the owner
   const toast = useToast();
   const ids = { name: useId(), phone: useId(), email: useId(), shop: useId(), c: useId(), d: useId() };
   const [v, setV] = useState(emptyVendor);
@@ -61,7 +63,7 @@ export default function VendorNew() {
     e.preventDefault();
     if (busy || uploading) return;
     setGeneral(null);
-    const { errors: errs, body } = vendorPayload(v, kycOn ? kyc : null);
+    const { errors: errs, body } = vendorPayload(v, kycOn ? kyc : null, { owner: isOwner });
     setErrors(errs);
     if (!body) {
       setTimeout(() => focusFirstError(errs), 0);
@@ -133,6 +135,7 @@ export default function VendorNew() {
         </div>
       </Section>
 
+      {isOwner ? (
       <Section step="3" title="NIVASA rates" subtitle="Members see and pay the vendor’s own prices. NIVASA’s commission is taken out of the vendor’s share; the member discount is a share of that commission, paid by NIVASA. You can change both later on the vendor page.">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="NIVASA commission (%)" htmlFor={ids.c} error={errors.commissionPercent} hint="0 to 100, up to 2 decimals — e.g. 20">
@@ -146,12 +149,17 @@ export default function VendorNew() {
           <PricingExample commissionPercent={parseRate(v.commissionPercent)} memberDiscountPercent={parseRate(v.memberDiscountPercent)} />
         </div>
       </Section>
+      ) : (
+        <Alert tone="info" className="mb-6" title="Rates and Cashfree are set by the platform owner">
+          The vendor starts at 0% commission. The owner sets NIVASA’s commission and member discount, approves the KYC and creates the Cashfree payout account. Your share of NIVASA’s earnings from this vendor appears in <b>My earnings</b> once the owner sets it.
+        </Alert>
+      )}
 
-      <Section step="4" title="KYC & Cashfree payout details" subtitle="Optional. Without KYC the vendor can sign in but can’t list services or products until they submit it in the app (or you add it later from the vendor page).">
+      <Section step={isOwner ? '4' : '3'} title="KYC & Cashfree payout details" subtitle="Optional. Without KYC the vendor can sign in but can’t list services or products until they submit it in the app (or you add it later from the vendor page).">
         <Toggle checked={kycOn} onChange={toggleKyc} name="kycOn" label="Add KYC now" description="PAN, Aadhaar, bank account and the three document photos the vendor gave you." />
         {kycOn && (
           <div className="mt-5 border-t border-gray-100 pt-5">
-            <KycDetailsForm value={kyc} onChange={setK} errors={errors} onBusyChange={onBusyChange} />
+            <KycDetailsForm value={kyc} onChange={setK} errors={errors} onBusyChange={onBusyChange} allowApprove={isOwner} />
           </div>
         )}
       </Section>

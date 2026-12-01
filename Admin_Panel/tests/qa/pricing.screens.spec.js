@@ -18,7 +18,7 @@ test('pricing, earnings and location screens at 1440 and 390 px', async ({ brows
   const cats = await apiCall('GET', '/service-offers/categories', { token: v.token });
   const svc = await apiCall('POST', '/service-offers', { token: v.token, body: { categoryId: cats.items[0]._id, title: `Full home deep cleaning ${RUN}`, description: 'Whole flat', priceType: 'fixed', pricePaise: 100000, city: 'Kolkata', contactPhone: v.phone } });
   if (svc.moderationStatus === 'pending') await apiCall('POST', `/platform/listings/service/${svc._id}/moderate`, { token: T, body: { decision: 'approved' } });
-  const m = await apiCall('POST', '/auth/resident/register', { body: { phone: randPhone(), name: `Ananya Sen ${RUN}`, password: PASSWORD } });
+  const m = await apiCall('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: randPhone(), name: `Ananya Sen ${RUN}`, password: PASSWORD } });
   const b = await apiCall('POST', `/service-offers/${svc._id}/bookings`, { token: m.accessToken, body: { preferredDate: istInDays(2), preferredTime: '10:00', address: 'Flat 5, Lake Town, Kolkata', applyDiscount: true } });
   await apiCall('POST', `/vendor/bookings/${b._id}/accept`, { token: v.token, body: {} });
   await apiCall('POST', `/vendor/bookings/${b._id}/complete`, { token: v.token, body: {} });

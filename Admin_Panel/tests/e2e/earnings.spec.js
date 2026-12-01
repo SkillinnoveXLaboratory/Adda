@@ -92,7 +92,7 @@ test('vendors list shows the shop name, logo and rates', async () => {
 });
 
 test('a member books with the discount and the vendor records ₹1,100 cash (API)', async () => {
-  const m = await apiCall('POST', '/auth/resident/register', { body: { phone: randPhone(), name: `Booking Member ${RUN}`, password: PASSWORD } });
+  const m = await apiCall('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: randPhone(), name: `Booking Member ${RUN}`, password: PASSWORD } });
   const b = await apiCall('POST', `/service-offers/${seed.svcId}/bookings`, { token: m.accessToken, body: { preferredDate: istInDays(2), preferredTime: '10:00', address: 'Flat 5, Lake Town, Kolkata', applyDiscount: true } });
   expect(b.pricing).toMatchObject({ memberPricePaise: 100000, discountPaise: 10000, payablePaise: 90000 });
   await apiCall('POST', `/vendor/bookings/${b._id}/accept`, { token: seed.v.token, body: {} });

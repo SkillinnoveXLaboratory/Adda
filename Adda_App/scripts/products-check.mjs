@@ -48,7 +48,7 @@ const INV = [0, 4, 3, 2, 1, 5, 6, 7, 8, 9];
 const withVerhoeff = (b) => b + INV[b.split('').reverse().reduce((c, d, i) => D[c][P[(i + 1) % 8][Number(d)]], 0)];
 const STAMP = Date.now();
 const phoneFor = (n) => `8${String(STAMP + n * 104729).slice(-9)}`;
-const register = (n, name, accountType) => call('POST', '/auth/resident/register', { body: { phone: phoneFor(n), name, password: 'ProductCheck12345', accountType } });
+const register = (n, name, accountType) => call('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: phoneFor(n), name, password: 'ProductCheck12345', accountType } });
 
 /** A vendor with approved KYC and Master Admin rates. */
 async function approvedVendor(n, T, { commissionPercent = 20, memberDiscountPercent = 50 } = {}) {

@@ -48,7 +48,7 @@ export function PricingExample({ commissionPercent, memberDiscountPercent }) {
 }
 
 /**
- * This vendor's NIVASA rates (PATCH /platform/vendors/:id/pricing, perm vendors.manage). Commission is taken OUT of the
+ * This vendor's NIVASA rates (PATCH /platform/vendors/:id/pricing, platform owner only). Commission is taken OUT of the
  * vendor's price (members pay the listed price and never see it); the member discount is a share OF the commission.
  */
 export function VendorPricingCard({ vendorId, pricing, canEdit, onSaved, className = '' }) {
@@ -106,7 +106,7 @@ export function VendorPricingCard({ vendorId, pricing, canEdit, onSaved, classNa
           </div>
         ) : (
           <p className="flex items-center gap-1.5 text-[11px] text-brand-muted">
-            <Icon name="fa-solid fa-lock" className="text-[10px]" /> Changing rates needs the “Vendors · manage” permission.
+            <Icon name="fa-solid fa-lock" className="text-[10px]" /> Only the platform owner can change rates.
           </p>
         )}
       </form>

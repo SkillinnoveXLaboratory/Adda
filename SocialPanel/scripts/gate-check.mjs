@@ -86,7 +86,7 @@ async function makeSociety(owner, label, location) {
 
 async function member(soc, name, flatNumber, approve = true) {
   const ph = phone();
-  const r = await call('POST', '/auth/resident/register', { body: { phone: ph, name, password: PASSWORD } });
+  const r = await call('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: ph, name, password: PASSWORD } });
   const m = await call('POST', '/memberships', { token: r.json.accessToken, body: { societyId: soc.id, buildingId: soc.building, flatNumber, residentType: 'owner' } });
   if (approve) await call('POST', `/society/memberships/${m.json._id}/approve`, { token: soc.T, body: {} });
   return { T: r.json.accessToken, id: r.json.user._id, phone: ph, name };

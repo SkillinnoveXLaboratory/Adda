@@ -74,7 +74,7 @@ export const withVerhoeff = (base11) => base11 + VINV[base11.split('').reverse()
  */
 export async function seedVendorWithKyc(name, business, shop = null) {
   const phone = randPhone();
-  const reg = await apiCall('POST', '/auth/resident/register', { body: { phone, name, password: PASSWORD, accountType: 'vendor' } });
+  const reg = await apiCall('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone, name, password: PASSWORD, accountType: 'vendor' } });
   const token = reg.accessToken;
   const docs = [await upload(token, 'kyc'), await upload(token, 'kyc'), await upload(token, 'kyc')];
   const stamp = String(Date.now() + Math.floor(Math.random() * 1e6));

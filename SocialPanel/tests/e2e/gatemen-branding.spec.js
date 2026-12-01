@@ -81,7 +81,7 @@ async function seed() {
   const T = (await apiCall('POST', '/auth/admin/login', { body: { email, password: PASSWORD } })).accessToken;
   const b = await apiCall('POST', '/society/buildings', { token: T, body: { name: 'Tower A', floors: 1 } });
   await apiCall('POST', '/society/flats/bulk', { token: T, body: { buildingId: b._id, fromFloor: 1, toFloor: 1, unitsPerFloor: 2, pattern: '{building}-{floor}{unit}', areaSqft: 900 } });
-  const r = await apiCall('POST', '/auth/resident/register', { body: { phone: randPhone(), name: 'Meera Host', password: PASSWORD } });
+  const r = await apiCall('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: randPhone(), name: 'Meera Host', password: PASSWORD } });
   const m = await apiCall('POST', '/memberships', { token: r.accessToken, body: { societyId: appr.society._id, buildingId: b._id, flatNumber: 'A-101', residentType: 'owner' } });
   await apiCall('POST', `/society/memberships/${m._id}/approve`, { token: T, body: {} });
   // The member pre-registers a guest for today.

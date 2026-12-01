@@ -20,7 +20,7 @@ write APIs). **`manage` always includes `view`** (`normalizePlatformPermissions`
 | societies | list, detail (read only) | suspend/reactivate, payments, add admins, reset links, every write inside the workspace |
 | members | directory, profile (masked) | reveal, set password, sign out everywhere, change mobile, move membership |
 | accounts | all accounts | enable / disable |
-| vendors | list, detail (masked) | KYC approve/reject, reveal KYC |
+| vendors | list, detail (masked) | add vendor, enter KYC (pending), KYC reject, reveal KYC — **not** rates, KYC approval or Cashfree (owner only) |
 | service_bookings | list + settlement | — |
 | earnings | NIVASA commission earnings, top vendors, paid jobs | — |
 | listings | list | moderate |
@@ -43,6 +43,7 @@ write APIs). **`manage` always includes `view`** (`normalizePlatformPermissions`
   disabling also revokes sessions.
 - Sub-admins can't be society staff, can't sign in to SocialPanel, and can't be changed from Accounts / Members
   (only on the Sub-admins page). The owner account is never editable from the panel.
+- **Owner-only vendor money controls** (never grantable, `requireOwner` / `OWNER_ONLY`): vendor pricing, KYC approval, Cashfree payout create/refresh/details, sub-admin share, Sub-admin payouts. Sub-admin-only: `/my-earnings*` (`requireSubAdmin`, nav area `subadmin`). See `skills/subadmin-earnings`.
 - Denied → `403 PERMISSION_DENIED` ("You don't have permission for this. Ask the platform owner."); owner-only →
   `403 OWNER_ONLY`. Every sub-admin change is audited (`platform.subadmin_*`); actions taken by a sub-admin carry
   `actorRole: 'sub_admin'` in the audit log.

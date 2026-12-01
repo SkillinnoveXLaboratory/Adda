@@ -48,7 +48,7 @@ describe('platform permissions', () => {
   it('sidebar keeps only the allowed items and drops empty sections', () => {
     const u = sub(['vendors.view', 'listings.manage']);
     const sections = visibleSections(PLATFORM_NAV, (a) => canViewArea(u, a));
-    expect(sections.flatMap((s) => s.items.map((i) => i.label))).toEqual(['Vendors', 'Listings moderation', 'My security']);
+    expect(sections.flatMap((s) => s.items.map((i) => i.label))).toEqual(['Vendors', 'My earnings', 'Listings moderation', 'My security']); // My earnings: every sub-admin's own wallet
     expect(sections.map((s) => s.title)).toEqual(['People', 'Oversight', 'Configuration']);
     const all = visibleSections(PLATFORM_NAV, (a) => canViewArea(owner, a)).flatMap((s) => s.items);
     expect(all.map((i) => i.to)).toContain('/admin/subadmins');
@@ -76,7 +76,7 @@ describe('platform permissions', () => {
     expect(canViewArea(sub(['service_bookings.view']), 'earnings')).toBe(false);
     expect(areaForPath('/admin/earnings')).toBe('earnings');
     const items = visibleSections(PLATFORM_NAV, (a) => canViewArea(u, a)).flatMap((s) => s.items);
-    expect(items.map((i) => i.to)).toEqual(['/admin/earnings', '/admin/security']);
+    expect(items.map((i) => i.to)).toEqual(['/admin/earnings', '/admin/my-earnings', '/admin/security']);
     const people = PLATFORM_NAV.find((s) => s.title === 'People').items.map((i) => i.to);
     expect(people.indexOf('/admin/earnings')).toBe(people.indexOf('/admin/service-bookings') + 1);
     expect(allPermissions([{ area: 'earnings', viewOnly: true }])).toEqual(['earnings.view']);

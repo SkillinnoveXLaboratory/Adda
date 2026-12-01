@@ -24,7 +24,7 @@ test.beforeAll(async ({ browser }) => {
   const adm = await apiCall('POST', '/auth/admin/login', { body: { email: repEmail, password: PASSWORD } });
   const b = await apiCall('POST', '/society/buildings', { token: adm.accessToken, body: { name: 'Tower M', floors: 1 } });
   await apiCall('POST', '/society/flats/bulk', { token: adm.accessToken, body: { buildingId: b._id, fromFloor: 1, toFloor: 1, unitsPerFloor: 2, pattern: '{floor}{unit}' } });
-  const r = await apiCall('POST', '/auth/resident/register', { body: { phone: seed.phone, name: `Kabir ${RUN}`, password: PASSWORD } });
+  const r = await apiCall('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: seed.phone, name: `Kabir ${RUN}`, password: PASSWORD } });
   await apiCall('POST', '/memberships', { token: r.accessToken, body: { societyId: appr.society._id, buildingId: b._id, flatNumber: '101', residentType: 'owner' } });
   Object.assign(seed, { societyId: appr.society._id, societyName: `Master E2E ${RUN}`, repEmail, residentName: `Kabir ${RUN}`, residentId: r.user._id });
 

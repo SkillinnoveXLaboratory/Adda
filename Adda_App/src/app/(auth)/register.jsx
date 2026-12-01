@@ -10,11 +10,11 @@ import { Hint } from '../../components/ui';
 import { useAuth } from '../../context/auth';
 import { useAction } from '../../hooks/useApi';
 import { toApiLocation } from '../../lib/location';
-import { isValidPhone, nameError, passwordError, passwordStrength, PHONE_INPUT_MAX, phoneError, phoneInput } from '../../lib/validation';
+import { emailError, isValidEmail, isValidPhone, nameError, passwordError, passwordStrength, PHONE_INPUT_MAX, phoneError, phoneInput } from '../../lib/validation';
 import { colors } from '../../theme';
 
 /**
- * Sign-up. Members: 1) account type + name + mobile, 2) password, then they join their society.
+ * Sign-up (email + password is how members and vendors sign in). Members: 1) account type + name + email + mobile, 2) password, then they join their society.
  * Vendors: 1) details, 2) shop name + shop location (location optional but prompted — it puts their services in
  * members' "Near me" search), 3) password, then KYC. Vendors never join a society.
  */
@@ -24,7 +24,7 @@ export default function Register() {
   const [accountType, setAccountType] = useState(params.type === 'vendor' ? 'vendor' : 'member');
   const vendor = accountType === 'vendor';
   const [step, setStep] = useState(1);
-  const [form, setForm] = useState({ name: '', phone: '', password: '', confirm: '', shopName: '' });
+  const [form, setForm] = useState({ name: '', email: '', phone: '', password: '', confirm: '', shopName: '' });
   const [location, setLocation] = useState(null);
   const [skipLocation, setSkipLocation] = useState(false);
   const [agree, setAgree] = useState(false);
@@ -41,9 +41,9 @@ export default function Register() {
 
   const next = () => {
     if (step === 1) {
-      const e = { name: nameError(form.name), phone: phoneError(form.phone) };
+      const e = { name: nameError(form.name), email: emailError(form.email), phone: phoneError(form.phone) };
       setErrors(e);
-      if (e.name || e.phone) return;
+      if (e.name || e.email || e.phone) return;
       setFormError(null);
       setStep(2);
       return;
@@ -76,6 +76,8 @@ export default function Register() {
     } catch (err) {
       if (err.code === 'ACCOUNT_EXISTS') {
         setFormError('An account with this mobile number already exists. Sign in instead.');
+      } else if (err.code === 'EMAIL_EXISTS') {
+        setFormError('An account with this email already exists. Sign in instead, or go back and use another email.');
       } else if (err.code === 'PASSWORD_LOGIN_DISABLED') {
         setFormError('New sign-ups are not open on the server yet. Please contact your society office.');
       } else {
@@ -124,6 +126,24 @@ export default function Register() {
           <AccountTypePicker value={accountType} onChange={setAccountType} />
           <LineField label="Full name" value={form.name} onChangeText={set('name')} placeholder={vendor ? 'As on your PAN card' : 'As per your society records'} autoCapitalize="words" autoComplete="name" textContentType="name" error={errors.name} returnKeyType="next" maxLength={120} />
           <LineField
+            label="Email"
+            icon="mail-outline"
+            value={form.email}
+            onChangeText={set('email')}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            textContentType="emailAddress"
+            placeholder="name@example.com"
+            maxLength={200}
+            valid={isValidEmail(form.email)}
+            error={errors.email}
+            hint={vendor ? "You'll sign in with this email. NIVASA also sends it to Cashfree for your payouts." : "You'll sign in with this email."}
+            returnKeyType="next"
+            testID="register-email"
+          />
+          <LineField
             label="Mobile number"
             prefix="+91"
             value={form.phone}
@@ -134,7 +154,7 @@ export default function Register() {
             placeholder="10-digit mobile number"
             valid={isValidPhone(form.phone)}
             error={errors.phone}
-            hint="You'll use this number to sign in."
+            hint={vendor ? 'Members and NIVASA use this number to reach you.' : 'Your society uses this number to reach you.'}
             returnKeyType="next"
             onSubmitEditing={next}
           />

@@ -208,7 +208,7 @@ test('publish a notice', async () => {
 
 test('approve a resident and handle their complaint end to end', async () => {
   // Resident side is seeded through the API (the resident app is a separate product).
-  const resident = await apiCall('POST', '/auth/resident/register', { body: { phone: randPhone(), name: 'Meena Kulkarni', password: PASSWORD } });
+  const resident = await apiCall('POST', '/auth/resident/register', { body: { email: `r.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 9)}@check.local`, phone: randPhone(), name: 'Meena Kulkarni', password: PASSWORD } });
   const found = await apiCall('GET', `/public/societies?q=${encodeURIComponent(creds.societyCode)}`);
   const societyId = found.items[0]._id;
   const { buildings } = await apiCall('GET', `/public/societies/${societyId}/buildings`);

@@ -18,6 +18,7 @@ import { KycDetailsForm } from '../../components/KycDetailsForm.jsx';
 import { adminLabel, CF_LINES_OF_BUSINESS, emptyKyc, gstinProblem, kycErrors, kycPayload, lineOfBusinessLabel, serverErrors } from '../../lib/vendorOnboarding.js';
 import { focusFirstError, isEmail } from '../../lib/validation.js';
 import { Field, Input, Select } from '../../components/Form.jsx';
+import { parseRate, PRICING_RATE_ERROR } from '../../lib/pricing.js';
 
 const DOCS = [
   ['panPhoto', 'PAN card'],
@@ -34,7 +35,7 @@ const PAYOUT_STATUS = {
 
 /**
  * Cashfree Easy Split vendor account: needed before members can pay this vendor online (services, products).
- * Create / refresh → POST /platform/vendors/:id/payout (vendors.manage).
+ * Create / refresh → POST /platform/vendors/:id/payout (platform owner only).
  */
 const DOC_STATUS = { IN_REVIEW: ['In review', 'warning'], VERIFIED: ['Verified', 'success'], ACTION_REQUIRED: ['Rejected', 'danger'], REJECTED: ['Rejected', 'danger'], failed: ['Not uploaded', 'danger'] };
 
@@ -106,7 +107,7 @@ function PayoutCard({ vendorId, payout, kycStatus, canManage, onSaved, profile, 
         )}
         <p className="mt-3 text-[11px] leading-relaxed text-brand-muted">
           Created when KYC is approved: name, email, mobile, bank account, PAN, line of business and GSTIN go to Cashfree, and the PAN card photo is uploaded as the KYC document (Aadhaar stays with NIVASA). Online payments to this vendor need an <b>active</b> account; until then members pay cash (COD).
-          {!canManage && ' Creating or refreshing it needs the “Vendors & KYC · manage” permission.'}
+          {!canManage && ' Only the platform owner creates, refreshes or edits it.'}
         </p>
       </div>
       {editing && <PayoutDetailsModal vendorId={vendorId} profile={profile} user={user} onClose={() => setEditing(false)} onSaved={() => (setEditing(false), onSaved())} />}
@@ -211,7 +212,7 @@ const docValue = (d, label) => (d?._id ? { _id: d._id, name: `Current ${label.to
  * Admin enters / replaces a vendor's KYC on their behalf: PUT /platform/vendors/:id/kyc-details (vendors.manage).
  * Mounted only while open, so typed PAN / Aadhaar / account numbers are dropped when it closes.
  */
-function KycEditModal({ vendorId, profile, onClose, onSaved }) {
+function KycEditModal({ vendorId, profile, allowApprove, onClose, onSaved }) {
   const toast = useToast();
   const [k, setK] = useState(() => ({
     ...emptyKyc(),
@@ -243,7 +244,7 @@ function KycEditModal({ vendorId, profile, onClose, onSaved }) {
     if (Object.keys(errs).length) return setTimeout(() => focusFirstError(errs), 0);
     setBusy(true);
     try {
-      const r = await api.put(`/platform/vendors/${vendorId}/kyc-details`, kycPayload(k));
+      const r = await api.put(`/platform/vendors/${vendorId}/kyc-details`, { ...kycPayload(k), ...(allowApprove ? {} : { approve: false }) });
       toast.success(r?.profile?.kycStatus === 'approved' ? 'KYC saved and approved' : 'KYC saved — waiting for review');
       onSaved();
     } catch (err) {
@@ -284,7 +285,7 @@ function KycEditModal({ vendorId, profile, onClose, onSaved }) {
           For safety the saved PAN, Aadhaar and account numbers aren’t filled in — type them again. The current document photos are kept unless you replace them.
         </Alert>
       )}
-      <KycDetailsForm value={k} onChange={set} errors={errors} onBusyChange={(b) => setUploading((n) => Math.max(0, n + (b ? 1 : -1)))} />
+      <KycDetailsForm value={k} onChange={set} errors={errors} allowApprove={allowApprove} onBusyChange={(b) => setUploading((n) => Math.max(0, n + (b ? 1 : -1)))} />
     </Modal>
   );
 }
@@ -354,15 +355,73 @@ function RevealedModal({ data, onClose }) {
   );
 }
 
+/**
+ * Sub-admin share (skills/subadmin-earnings): only for vendors a sub-admin added. The owner gives that sub-admin a
+ * share of NIVASA's net (commission − member discount) on this vendor's future payments
+ * (PATCH /platform/vendors/:id/subadmin-share, owner only). The sub-admin sees it read-only.
+ */
+function SubAdminShareCard({ vendorId, share, pricing, canEdit, onSaved, className = '' }) {
+  const toast = useToast();
+  const [value, setValue] = useState(String(share.sharePercent ?? 0));
+  const [error, setError] = useState(null);
+  useEffect(() => setValue(String(share.sharePercent ?? 0)), [share.sharePercent]);
+  const pct = parseRate(value);
+  const dirty = pct !== null && pct !== share.sharePercent;
+  const [save, busy] = useAction(() => api.patch(`/platform/vendors/${vendorId}/subadmin-share`, { sharePercent: pct }), { toast, success: 'Sub-admin share saved — it applies to payments recorded from now on', onDone: onSaved });
+  const submit = (e) => {
+    e.preventDefault();
+    if (pct === null) return setError(PRICING_RATE_ERROR);
+    setError(null);
+    save();
+  };
+  // Worked example on a ₹1,000 job with this vendor's current rates (same rounding as the server).
+  const example = 100000;
+  const commission = Math.round((example * Math.round((pricing?.commissionPercent || 0) * 100)) / 10000);
+  const discount = Math.round((commission * Math.round((pricing?.memberDiscountPercent || 0) * 100)) / 10000);
+  const net = commission - discount;
+  const cut = pct === null ? null : Math.round((net * Math.round(pct * 100)) / 10000);
+  return (
+    <Card className={className} title="Sub-admin share" actions={!canEdit && <span className="text-[11px] text-brand-muted">Set by the platform owner</span>}>
+      <form onSubmit={submit} noValidate data-testid="subadmin-share">
+        <p className="mb-4 text-xs text-gray-600">
+          Added by <b>{share.subAdmin?.name || 'a sub-admin'}</b> (Sub-admin). They earn this share of NIVASA’s net on every payment this vendor receives — paid by NIVASA out of its own commission, never from the vendor or the member.
+        </p>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <Field label="Share of NIVASA net (%)" htmlFor="subadmin-share-input" error={error} hint="0 to 100, up to 2 decimals">
+            <Input id="subadmin-share-input" name="sharePercent" value={value} onChange={(e) => (setValue(e.target.value), setError(null))} readOnly={!canEdit} invalid={Boolean(error)} inputMode="decimal" maxLength={6} placeholder="50" suffix="%" data-testid="subadmin-share-input" />
+          </Field>
+          <div className="min-w-0 rounded-xl border border-gray-100 bg-gray-50/60 p-3 sm:col-span-2">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Example: a ₹1,000 job</p>
+            <p className="mt-1 text-xs leading-relaxed text-gray-700" data-testid="subadmin-share-example">
+              Commission {formatINR(commission)} − member discount {formatINR(discount)} = NIVASA net <b>{formatINR(net)}</b> → sub-admin gets <b>{cut === null ? '—' : formatINR(cut)}</b>, NIVASA keeps {cut === null ? '—' : formatINR(net - cut)}.
+            </p>
+          </div>
+        </div>
+        <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-[11px] text-brand-muted">
+            Earned from this vendor so far: <b className="text-gray-700" data-testid="subadmin-share-earned">{formatINR(share.earnedPaise || 0)}</b>. A change applies to payments recorded after it; earlier ones keep their share.
+          </p>
+          {canEdit && (
+            <Button type="submit" icon="fa-regular fa-floppy-disk" loading={busy} disabledReason={!dirty ? 'No changes to save' : null} data-testid="subadmin-share-save">
+              Save share
+            </Button>
+          )}
+        </div>
+      </form>
+    </Card>
+  );
+}
+
 /** Vendor account: business + masked KYC, private documents, review (approve / reject) and the logged reveal. */
 export default function VendorDetail() {
   const { id } = useParams();
   const toast = useToast();
   const { refreshCounts } = useCounts();
-  const { canManage, canView } = useAuth();
+  const { canManage, canView, isOwner } = useAuth();
   const location = useLocation();
   const justCreated = location.state?.created ? location.state : null;
-  const manage = canManage('vendors'); // KYC approve / reject and reveal
+  const manage = canManage('vendors'); // enter KYC, reject, reveal (sub-admins with vendors.manage too)
+  // Owner only (server: OWNER_ONLY): approve KYC (creates the Cashfree account), rates, Cashfree, sub-admin share.
   const q = useQuery(() => api.get(`/platform/vendors/${id}`), [id]);
   const [modal, setModal] = useState(null); // 'approve' | 'reject' | 'reveal' | 'kyc-details'
   const [revealed, setRevealed] = useState(null);
@@ -378,9 +437,9 @@ export default function VendorDetail() {
 
   return (
     <QueryState query={q} skeleton={<PageSkeleton cards={4} rows={6} />}>
-      {({ user: u, profile: p, counts, kycAvailable, settlement, pricing, payout, addedBy, kycEnteredBy }) => {
+      {({ user: u, profile: p, counts, kycAvailable, settlement, pricing, payout, addedBy, kycEnteredBy, subAdminShare }) => {
         const status = p?.kycStatus || 'not_submitted';
-        const canApprove = ['pending', 'rejected'].includes(status);
+        const canApprove = isOwner && ['pending', 'rejected'].includes(status);
         const canReject = ['pending', 'approved'].includes(status);
         const hasNumbers = Boolean(p?.pan || p?.aadhaar || p?.bankAccount);
         const canEnterKyc = manage && status !== 'approved';
@@ -423,7 +482,7 @@ export default function VendorDetail() {
 
             {justCreated && (
               <Alert tone="success" className="mb-5" title="Vendor added">
-                They can sign in to the NIVASA app with their mobile number and the password you set, choosing “Vendor”.
+                They can sign in to the NIVASA app with their email and the password you set, choosing “Vendor”.
               </Alert>
             )}
             {justCreated && justCreated.passwordLoginEnabled === false && (
@@ -442,8 +501,8 @@ export default function VendorDetail() {
               </Alert>
             )}
             {status === 'pending' && (
-              <Alert tone="warning" className="mb-5" title={manage ? 'Waiting for your review' : 'KYC waiting for review'}>
-                {manage ? 'Check that the PAN and Aadhaar photos are readable and match the business details, then approve or reject. The vendor is notified either way.' : 'You can see this vendor’s KYC; approving or rejecting it needs the “Vendors & KYC · manage” permission.'}
+              <Alert tone="warning" className="mb-5" title={isOwner ? 'Waiting for your review' : 'KYC waiting for the owner’s review'}>
+                {isOwner ? 'Check that the PAN and Aadhaar photos are readable and match the business details, then approve or reject. Approving creates the Cashfree payout account. The vendor is notified either way.' : 'Only the platform owner approves KYC, because approval creates the vendor’s Cashfree payout account.'}
               </Alert>
             )}
             {status === 'rejected' && (
@@ -534,7 +593,7 @@ export default function VendorDetail() {
             </Card>
 
             <div className="mb-6 grid grid-cols-12 gap-6">
-              <VendorPricingCard className="col-span-12 lg:col-span-7" vendorId={u._id} pricing={pricing || p?.pricing} canEdit={manage} onSaved={q.reload} />
+              <VendorPricingCard className="col-span-12 lg:col-span-7" vendorId={u._id} pricing={pricing || p?.pricing} canEdit={isOwner} onSaved={q.reload} />
               <Card className="col-span-12 lg:col-span-5" title="Shop">
                 <div className="mb-4 flex items-center gap-3" data-testid="vendor-shop">
                   <ShopLogo url={p?.shop?.logo?.url} alt={`${p?.shop?.name || 'Shop'} logo`} size="lg" testId="vendor-shop-logo" />
@@ -548,7 +607,9 @@ export default function VendorDetail() {
               </Card>
             </div>
 
-            <PayoutCard className="mb-6" vendorId={u._id} payout={payout} kycStatus={status} canManage={manage} onSaved={q.reload} profile={p} user={u} />
+            {subAdminShare && <SubAdminShareCard className="mb-6" vendorId={u._id} share={subAdminShare} pricing={pricing || p?.pricing} canEdit={isOwner} onSaved={q.reload} />}
+
+            <PayoutCard className="mb-6" vendorId={u._id} payout={payout} kycStatus={status} canManage={isOwner} onSaved={q.reload} profile={p} user={u} />
 
             <div className="mb-6 grid grid-cols-12 gap-6">
               <Card className="col-span-12 lg:col-span-5" title="Account">
@@ -635,7 +696,7 @@ export default function VendorDetail() {
             <ReasonDialog open={modal === 'reject'} onClose={() => setModal(null)} onSubmit={(n) => decide('rejected', n)} busy={deciding} label="What needs to change (sent to the vendor)" placeholder="e.g. Aadhaar back photo is blurred — please upload a clear photo" title="Reject KYC" confirmLabel="Reject KYC" message={status === 'approved' ? 'The vendor loses verified status and can’t post new listings or ads until KYC is approved again.' : 'The vendor can correct the details and submit again.'} />
             <ReasonDialog open={modal === 'reveal'} onClose={() => setModal(null)} onSubmit={(r) => reveal(r)} busy={revealing} tone="primary" title="Reveal full KYC details" confirmLabel="Reveal" placeholder="e.g. Matching PAN number against the uploaded card" message="PAN, Aadhaar, bank account and mobile are shown once and not saved. Your reason is written to the audit log." />
             <RevealedModal data={revealed} onClose={() => setRevealed(null)} />
-            {modal === 'kyc-details' && <KycEditModal vendorId={u._id} profile={p} onClose={() => setModal(null)} onSaved={done} />}
+            {modal === 'kyc-details' && <KycEditModal vendorId={u._id} profile={p} allowApprove={isOwner} onClose={() => setModal(null)} onSaved={done} />}
           </div>
         );
       }}
