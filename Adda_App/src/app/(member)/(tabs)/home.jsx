@@ -3,7 +3,7 @@ import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Avatar, Badge, Card, ErrorState, ListRow, Screen, SectionTitle, Skeleton, T } from '../../../components/ui';
 import { BrandHeader } from '../../../components/BrandHeader';
-import { Banner } from '../../../components/Banner';
+import { BannerCarousel } from '../../../components/BannerCarousel';
 import { NIcon } from '../../../components/NivasaIcons';
 import { ModuleCard, TileGrid } from '../../../components/Tiles';
 import { useAuth } from '../../../context/auth';
@@ -39,7 +39,7 @@ export default function Home() {
           </Pressable>
         </View>
 
-        <Banner tone="dark" title={'Better Living\nStarts Here'} action="Explore Properties" onAction={() => router.push('/explore')} testID="home-banner" />
+        <BannerCarousel testID="home-banner" />
 
         <TileGrid columns={2}>
           <ModuleCard nicon="society" label={'Society\nManagement'} onPress={() => router.push('/manage')} testID="home-society" />

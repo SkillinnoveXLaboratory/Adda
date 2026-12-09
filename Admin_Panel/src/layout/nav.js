@@ -80,6 +80,7 @@ export const PLATFORM_NAV = [
     items: [
       { to: '/admin/categories', area: 'categories', label: 'Categories', icon: 'fa-solid fa-tags' },
       { to: '/admin/announcements', area: 'announcements', label: 'Platform notices', icon: 'fa-solid fa-bullhorn' },
+      { to: '/admin/banners', area: 'banners', label: 'App banners', icon: 'fa-regular fa-images' },
       { to: '/admin/settings', area: 'settings', label: 'Settings', icon: 'fa-solid fa-sliders' },
       { to: '/admin/subadmins', area: 'owner', label: 'Sub-admins', icon: 'fa-solid fa-user-gear' },
       { to: '/admin/subadmin-payouts', area: 'owner', label: 'Sub-admin payouts', icon: 'fa-solid fa-hand-holding-dollar', badge: 'subAdminPayouts' },

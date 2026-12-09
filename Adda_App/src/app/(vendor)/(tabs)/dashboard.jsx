@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { Avatar, ErrorState, Screen, SectionTitle, Skeleton, T } from '../../../components/ui';
-import { Banner } from '../../../components/Banner';
+import { BannerCarousel } from '../../../components/BannerCarousel';
 import { BookingCard } from '../../../components/BookingCard';
 import { BrandHeader } from '../../../components/BrandHeader';
 import { KycStatusCard } from '../../../components/KycStatusCard';
@@ -57,14 +57,7 @@ export default function VendorDashboard() {
         {dash.error && !d ? <ErrorState error={dash.error} onRetry={dash.reload} /> : null}
         {d && !verified ? <KycStatusCard status={d.kycStatus} note={d.kycNote} /> : null}
 
-        <Banner
-          tone="dark"
-          eyebrow="FOR VENDORS"
-          title={'Grow your business\nwith NIVASA'}
-          action={verified ? 'Boost a post' : 'Complete KYC'}
-          onAction={verified ? () => router.push('/boost') : () => router.push('/kyc')}
-          testID="vendor-banner"
-        />
+        <BannerCarousel testID="vendor-banner" />
 
         {!d ? (
           <View style={{ flexDirection: 'row', gap: 10 }}>

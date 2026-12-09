@@ -35,7 +35,8 @@ export default function GateLogin() {
     setFormError(null);
     if (e.email || e.password) return;
     try {
-      await gateLogin(email, password);
+      const r = await gateLogin(email, password);
+      if (r?.otpRequired) router.push({ pathname: '/verify-code', params: { challengeId: String(r.challengeId), email: r.email, kind: 'gate', resendIn: String(r.resendInSeconds || 45) } });
     } catch (err) {
       setFormError(MESSAGES[err.code] || err.message);
     }

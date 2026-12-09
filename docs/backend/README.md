@@ -39,7 +39,9 @@ PowerShell: `$env:MONGODB_URI="mongodb://127.0.0.1:27027/?replicaSet=rs0"; npm r
 | `OTP_PROVIDER_API_KEY`, `MSG91_TEMPLATE_ID` / `TWILIO_ACCOUNT_SID`, `TWILIO_FROM_NUMBER` | with provider | |
 | `PAYMENT_PROVIDER`, `RAZORPAY_KEY_ID`, `PAYMENT_SECRET_KEY`, `PAYMENT_WEBHOOK_SECRET` | for online pay | Without them online payment returns 503 `PAYMENTS_UNAVAILABLE` |
 | `STORAGE_LOCAL_DIR`, `STORAGE_SECRET`, `MAX_UPLOAD_MB` | – | Local disk storage; mount a persistent volume |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | optional | Emails setup/reset links; without SMTP the panel shows one-time links to share manually |
+| `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | optional (preferred) | Email through the Resend API; From must use a domain verified in Resend. Used before SMTP when set |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | optional | Email through SMTP when Resend isn't set. Without any email the panel shows one-time links to share manually and app codes say email isn't set up |
+| `LOGIN_EMAIL_OTP` | optional | `true` = app sign-in needs the emailed 6-digit code; production refuses to start without email |
 | `EXPO_ACCESS_TOKEN` | optional | Expo push security |
 | `JOBS_ENABLED` | – | Scheduler on/off |
 

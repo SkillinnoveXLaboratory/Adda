@@ -14,6 +14,7 @@ const KYC_BADGE = { approved: ['Verified vendor', 'success'], pending: ['KYC und
 const OPTIONS = [
   ['Shop settings', 'storefront-outline', '/shop'],
   ['Earnings', 'wallet-outline', '/earnings'],
+  ['Delivery partners', 'bicycle-outline', '/delivery-partners'],
   ['KYC & bank details', 'shield-checkmark-outline', '/kyc'],
   ['My listings', 'pricetags-outline', '/vendor-listings'],
   ['Bookings', 'calendar-outline', '/vendor-bookings'],

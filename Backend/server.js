@@ -79,6 +79,15 @@ const schema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   MAIL_FROM: z.string().optional(),
+  // Resend HTTP API (preferred when set; SMTP above is the fallback). From address must use a domain verified in Resend.
+  RESEND_API_KEY: z.string().optional(),
+  RESEND_FROM_EMAIL: z.string().optional(),
+  // Tests only: a fake Resend API base URL. Ignored in production.
+  RESEND_API_BASE: z.string().optional(),
+  // App sign-in second step: email a 6-digit code after the password (skills/email-otp-auth). Needs SMTP.
+  LOGIN_EMAIL_OTP: bool(false),
+  // Local tests only: keep sent mail in memory (GET /api/v1/dev/outbox). Forbidden in production.
+  MAIL_TEST_OUTBOX: bool(false),
 
   EXPO_ACCESS_TOKEN: z.string().optional(),
   PUSH_NOTIFICATION_CONFIG: z.string().optional(),
@@ -95,6 +104,8 @@ const schema = z.object({
 const raw = { ...process.env };
 // Accept the legacy variable name supplied with the original project brief.
 if (!raw.MONGODB_URI && raw.Mongo_URI) raw.MONGODB_URI = raw.Mongo_URI;
+// OTP_SECRET is accepted as another name for OTP_HASH_SECRET.
+if (!raw.OTP_HASH_SECRET && raw.OTP_SECRET) raw.OTP_HASH_SECRET = raw.OTP_SECRET;
 
 const parsed = schema.safeParse(raw);
 if (!parsed.success) {
@@ -109,6 +120,16 @@ env.isProd = env.NODE_ENV === 'production';
 env.isTest = env.NODE_ENV === 'test';
 env.otpHashSecret = env.OTP_HASH_SECRET || env.JWT_REFRESH_SECRET;
 
+if (env.isProd && env.MAIL_TEST_OUTBOX) {
+  console.error('MAIL_TEST_OUTBOX is forbidden in production.');
+  process.exit(1);
+}
+env.mailFrom = env.RESEND_API_KEY ? env.RESEND_FROM_EMAIL || env.MAIL_FROM : env.MAIL_FROM;
+env.mailProvider = env.RESEND_API_KEY && env.mailFrom ? 'resend' : env.SMTP_HOST && env.MAIL_FROM ? 'smtp' : null;
+if (env.isProd && env.LOGIN_EMAIL_OTP && !env.mailProvider) {
+  console.error('LOGIN_EMAIL_OTP=true needs email: RESEND_API_KEY + RESEND_FROM_EMAIL (or SMTP_HOST + MAIL_FROM). Without email nobody could sign in.');
+  process.exit(1);
+}
 if (env.isProd && env.OTP_PROVIDER === 'test') {
   console.error('OTP_PROVIDER=test is forbidden in production.');
   process.exit(1);
@@ -195,12 +216,20 @@ const userSchema = new Schema$6(
     phoneVerifiedAt: Date,
     email: { type: String, trim: true, lowercase: true, maxlength: 200 },
     passwordHash: { type: String, select: false },
+    emailVerifiedAt: Date,
+    // Delivery partners only (accountType 'delivery'): the vendor they deliver for and their fee per delivery.
+    delivery: {
+      vendor: { type: ObjectId$6, ref: 'User' },
+      feePaise: { type: Number, min: 0, max: 10_000_00 },
+      addedAt: Date,
+    },
     // Platform role only. Society-level roles live in SocietyStaff / SocietyMembership.
     platformRole: { type: String, enum: ['user', 'super_admin', 'sub_admin'], default: 'user' },
     // sub_admin only: what this Master Admin helper may see / do (see PLATFORM_PERMISSIONS). The owner has everything.
     platformPermissions: { type: [String], default: undefined },
     // member: residents & customers (societies, bookings). vendor: lists properties/services, never joins a society.
-    accountType: { type: String, enum: ['member', 'vendor'], default: 'member' },
+    // delivery: a vendor's delivery partner (skills/delivery-partners) — only the delivery screens of the app.
+    accountType: { type: String, enum: ['member', 'vendor', 'delivery'], default: 'member' },
     status: { type: String, enum: ['active', 'pending_setup', 'disabled'], default: 'active' },
     disabledReason: String,
     city: { type: String, trim: true, maxlength: 80 },
@@ -220,6 +249,7 @@ const userSchema = new Schema$6(
 userSchema.index({ phone: 1 }, { unique: true, partialFilterExpression: { phone: { $type: 'string' } } });
 userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { email: { $type: 'string' } } });
 userSchema.index({ platformRole: 1, status: 1 });
+userSchema.index({ 'delivery.vendor': 1 }, { partialFilterExpression: { 'delivery.vendor': { $exists: true } } });
 userSchema.set('toJSON', {
   transform: (_doc, ret) => {
     delete ret.passwordHash;
@@ -273,6 +303,75 @@ const otpSchema = new Schema$6(
 otpSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 60 * 60 });
 otpSchema.index({ phone: 1, createdAt: -1 });
 const OTPChallenge = model$6('OTPChallenge', otpSchema);
+
+/**
+ * Email codes (skills/email-otp-auth, skills/delivery-partners): login second step, forgot password, delivery hand-over.
+ * Only an HMAC of the code is stored; a challenge is consumed once (guarded update).
+ */
+const emailOtpSchema = new Schema$6(
+  {
+    purpose: { type: String, enum: ['login', 'reset', 'delivery'], required: true },
+    user: { type: ObjectId$6, ref: 'User' },
+    email: { type: String, required: true, lowercase: true },
+    ref: { type: ObjectId$6 }, // delivery: the ProductOrder
+    codeHash: { type: String, required: true, select: false },
+    attempts: { type: Number, default: 0 },
+    maxAttempts: { type: Number, default: 5 },
+    expiresAt: { type: Date, required: true },
+    resendAvailableAt: Date,
+    consumedAt: Date,
+    // login: how the session will be created once the code is right.
+    meta: { client: String, deviceName: String, accountType: String },
+    ip: String,
+  },
+  { timestamps: true },
+);
+emailOtpSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 24 * 3600 });
+emailOtpSchema.index({ email: 1, purpose: 1, createdAt: -1 });
+const EmailOtp = model$6('EmailOtp', emailOtpSchema);
+
+/** App dashboard banners (skills/app-banners): images managed in Master Admin → Banners. */
+const bannerSchema = new Schema$6(
+  {
+    audience: { type: String, enum: ['member', 'vendor'], required: true },
+    image: { type: ObjectId$6, ref: 'UploadedMedia', required: true },
+    title: { type: String, trim: true, maxlength: 120 },
+    active: { type: Boolean, default: true },
+    sort: { type: Number, default: 0 },
+    createdBy: { type: ObjectId$6, ref: 'User' },
+  },
+  { timestamps: true },
+);
+bannerSchema.index({ audience: 1, active: 1, sort: 1 });
+const Banner = model$6('Banner', bannerSchema);
+
+/** Delivery partner withdrawal: the vendor pays outside NIVASA and marks it paid (skills/delivery-partners). */
+const deliveryPayoutSchema = new Schema$6(
+  {
+    partner: { type: ObjectId$6, ref: 'User', required: true },
+    vendor: { type: ObjectId$6, ref: 'User', required: true },
+    amountPaise: { type: Number, required: true, min: 100, validate: { validator: Number.isInteger, message: 'Amount must be whole paise' } },
+    status: { type: String, enum: ['requested', 'paid', 'rejected'], default: 'requested' },
+    payTo: {
+      method: { type: String, enum: ['bank', 'upi'], required: true },
+      accountHolder: { type: String, maxlength: 120 },
+      accountEnc: { type: String, select: false },
+      accountLast4: String,
+      ifsc: String,
+      upiId: { type: String, maxlength: 100 },
+    },
+    note: { type: String, maxlength: 300 },
+    reference: { type: String, maxlength: 100 },
+    decisionNote: { type: String, maxlength: 300 },
+    decidedBy: { type: ObjectId$6, ref: 'User' },
+    decidedAt: Date,
+  },
+  { timestamps: true },
+);
+deliveryPayoutSchema.index({ vendor: 1, status: 1, createdAt: -1 });
+deliveryPayoutSchema.index({ partner: 1, createdAt: -1 });
+deliveryPayoutSchema.index({ partner: 1 }, { unique: true, partialFilterExpression: { status: 'requested' } });
+const DeliveryPayout = model$6('DeliveryPayout', deliveryPayoutSchema);
 
 const pushTokenSchema = new Schema$6(
   {
@@ -1099,6 +1198,13 @@ const productOrderSchema = new mongoose.Schema(
     cancelledBy: { type: String, enum: ['member', 'vendor', 'system'] },
     cancelReason: { type: String, maxlength: 300 },
     stockRestored: { type: Boolean, default: false },
+    // Delivery partner (skills/delivery-partners): fee snapshotted at assignment; delivered with the customer's code.
+    delivery: {
+      partner: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      feePaise: Number,
+      assignedAt: Date,
+      deliveredAt: Date,
+    },
     payment: {
       status: { type: String, enum: ['unpaid', 'paid', 'refund_pending', 'refunded'], default: 'unpaid' },
       method: { type: String, enum: ['cash', 'online'] },
@@ -1123,6 +1229,7 @@ const productOrderSchema = new mongoose.Schema(
 productOrderSchema.index({ vendor: 1, status: 1, createdAt: -1 });
 productOrderSchema.index({ 'payment.subAdmin': 1, 'payment.status': 1 }, { partialFilterExpression: { 'payment.subAdmin': { $exists: true } } });
 productOrderSchema.index({ customer: 1, createdAt: -1 });
+productOrderSchema.index({ 'delivery.partner': 1, status: 1, updatedAt: -1 }, { partialFilterExpression: { 'delivery.partner': { $exists: true } } });
 productOrderSchema.index({ status: 1, createdAt: 1 });
 productOrderSchema.index({ vendor: 1, 'payment.status': 1, 'payment.paidAt': -1 });
 const ProductOrder = mongoose.model('ProductOrder', productOrderSchema);
@@ -1508,7 +1615,7 @@ const mediaSchema = new Schema(
   {
     owner: { type: ObjectId, ref: 'User' },
     society: { type: ObjectId, ref: 'Society' },
-    purpose: { type: String, enum: ['complaint', 'post', 'property', 'marketplace', 'service', 'product', 'registration', 'expense', 'announcement', 'avatar', 'kyc', 'society_logo', 'vendor_logo'], required: true },
+    purpose: { type: String, enum: ['complaint', 'post', 'property', 'marketplace', 'service', 'product', 'registration', 'expense', 'announcement', 'avatar', 'kyc', 'society_logo', 'vendor_logo', 'banner'], required: true },
     visibility: { type: String, enum: ['public', 'society', 'private'], required: true },
     storageKey: { type: String, required: true, unique: true },
     mimeType: { type: String, required: true },
@@ -2027,10 +2134,12 @@ async function nextSequence(key, session) {
 }
 
 let transport = null;
-const mailConfigured = () => !!(env.SMTP_HOST && env.MAIL_FROM);
+const mailConfigured = () => !!env.mailProvider || env.MAIL_TEST_OUTBOX;
+/** MAIL_TEST_OUTBOX (local tests only): the last 200 messages, newest last. */
+const mailOutbox = [];
 
 function getTransport() {
-  if (!mailConfigured()) return null;
+  if (!(env.SMTP_HOST && env.MAIL_FROM)) return null;
   if (!transport) {
     transport = nodemailer.createTransport({
       host: env.SMTP_HOST,
@@ -2042,10 +2151,38 @@ function getTransport() {
   return transport;
 }
 
-/** Returns true only if the SMTP server accepted the message. Never pretends delivery happened. */
+/** Resend HTTP API: true only when Resend accepted the message (2xx with an id). */
+async function sendViaResend({ to, subject, text }) {
+  const base = !env.isProd && env.RESEND_API_BASE ? env.RESEND_API_BASE.replace(/\/$/, '') : 'https://api.resend.com';
+  const r = await fetch(`${base}/emails`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: env.mailFrom, to: [to], subject, text }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const j = await r.json().catch(() => null);
+  if (!r.ok || !j?.id) throw new Error(`Resend ${r.status}: ${j?.message || j?.name || 'rejected'}`);
+  return true;
+}
+
+/** Returns true only if Resend / the SMTP server accepted the message. Never pretends delivery happened. */
 async function sendMail({ to, subject, text }) {
+  if (env.MAIL_TEST_OUTBOX && !env.isProd) {
+    mailOutbox.push({ to: String(to).toLowerCase(), subject, text, at: new Date() });
+    if (mailOutbox.length > 200) mailOutbox.shift();
+    return true;
+  }
+  if (env.isTest) return false;
+  if (env.mailProvider === 'resend') {
+    try {
+      return await sendViaResend({ to, subject, text });
+    } catch (err) {
+      logger.warn({ err: err.message }, 'Email delivery failed');
+      return false;
+    }
+  }
   const t = getTransport();
-  if (!t || env.isTest) return false;
+  if (!t) return false;
   try {
     await t.sendMail({ from: env.MAIL_FROM, to, subject, text });
     return true;
@@ -2086,13 +2223,14 @@ const PURPOSE_VISIBILITY = {
   kyc: 'private',
   vendor_logo: 'public',
   society_logo: 'public',
+  banner: 'public',
 };
 
 async function storeUpload(file, { owner, society, purpose }) {
   if (!file?.buffer?.length) throw badRequest('No file uploaded (field name must be "file")');
   const sig = SIGNATURES.find((s) => s.test(file.buffer));
   if (!sig) throw badRequest('Unsupported file type. Upload JPG, PNG, WEBP or PDF.');
-  if (sig.mime === 'application/pdf' && ['property', 'marketplace', 'service', 'post', 'avatar', 'vendor_logo', 'society_logo'].includes(purpose)) throw badRequest('Only images are allowed here');
+  if (sig.mime === 'application/pdf' && ['property', 'marketplace', 'service', 'post', 'avatar', 'vendor_logo', 'society_logo', 'banner'].includes(purpose)) throw badRequest('Only images are allowed here');
   const storageKey = `${new Date().toISOString().slice(0, 7)}/${randomToken(18)}.${sig.ext}`;
   const full = path.join(ROOT, storageKey);
   await fs.mkdir(path.dirname(full), { recursive: true });
@@ -2161,9 +2299,11 @@ async function profilePayload(user) {
   const u = user.toJSON ? user.toJSON() : user;
   const accountType = u.accountType || 'member';
   const vendor = accountType === 'vendor' ? await VendorProfile.findOne({ user: u._id }).select('businessName shopName kycStatus kycNote submittedAt reviewedAt').lean() : null;
+  const shop = accountType === 'delivery' && u.delivery?.vendor ? await VendorProfile.findOne({ user: u.delivery.vendor }).select('businessName shopName').lean() : null;
   return {
     user: { _id: u._id, name: u.name, phone: u.phone, email: u.email, city: u.city, platformRole: u.platformRole, ...(u.platformRole === 'sub_admin' ? { platformPermissions: normalizePlatformPermissions(u.platformPermissions) } : {}), accountType, status: u.status, settings: u.settings, createdAt: u.createdAt },
     vendor: accountType === 'vendor' ? { businessName: vendor?.businessName || null, shopName: vendor?.shopName || null, kycStatus: vendor?.kycStatus || 'not_submitted', kycNote: vendor?.kycNote || null, submittedAt: vendor?.submittedAt || null, reviewedAt: vendor?.reviewedAt || null, kycAvailable: !!env.kycKey } : null,
+    delivery: accountType === 'delivery' ? { vendor: { _id: u.delivery?.vendor || null, shopName: shop?.shopName || shop?.businessName || null }, feePaise: u.delivery?.feePaise ?? 0 } : null,
     needsProfile: !u.name,
     memberships: memberships.map((m) => ({ _id: m._id, status: m.status, residentType: m.residentType, decisionReason: m.decisionReason, society: m.society, building: m.building, flat: m.flat, createdAt: m.createdAt, decidedAt: m.decidedAt })),
     staffRoles: staff.map((s) => ({ _id: s._id, role: s.role, title: s.title, society: s.society ? { ...s.society, logo: undefined, logoUrl: mediaUrl(s.society.logo) } : s.society })),
@@ -2208,19 +2348,34 @@ async function residentRegister(req, res) {
   res.status(201).json({ ...tokens, isNewUser: true, ...(await profilePayload(user)) });
 }
 
-const ACCOUNT_TYPE_LABEL = { member: 'a member', vendor: 'a vendor' };
+const ACCOUNT_TYPE_LABEL = { member: 'a member', vendor: 'a vendor', delivery: 'a delivery partner' };
+const ACCOUNT_TYPE_CHOICE = { member: 'Member', vendor: 'Vendor', delivery: 'Delivery partner' };
+
+/** Who may get a member / vendor / delivery app session. Run at the password step AND again when the email code is checked. */
+async function assertAppAccount(user, { accountType, by = 'email' } = {}) {
+  // Email is shared with the panels: Master Admin accounts and gate staff never get a member / vendor app session.
+  if (user.platformRole && user.platformRole !== 'user') throw forbidden('This is a NIVASA admin account. Sign in to Master Admin instead.', 'NOT_RESIDENT_ACCOUNT');
+  if (!user.phone && (await SocietyStaff.exists({ user: user._id, role: 'gateman' }))) throw forbidden('This is a gate staff account. Choose "Gate staff" to sign in.', 'NOT_RESIDENT_ACCOUNT');
+  if (user.status !== 'active') throw unauthorized('This account has been disabled.', 'ACCOUNT_DISABLED');
+  const actual = user.accountType || 'member';
+  // Member / Vendor / Delivery switch on the sign-in screen: the wrong choice is refused with a clear message.
+  if (accountType && accountType !== actual) {
+    throw new AppError(403, 'ACCOUNT_TYPE_MISMATCH', `This ${by} belongs to ${ACCOUNT_TYPE_LABEL[actual]} account. Choose "${ACCOUNT_TYPE_CHOICE[actual]}" to sign in.`);
+  }
+  if (actual === 'delivery') {
+    const vendor = user.delivery?.vendor ? await User.findOne({ _id: user.delivery.vendor, accountType: 'vendor', status: 'active' }).select('_id').lean() : null;
+    if (!vendor) throw forbidden('The shop you deliver for is no longer active on NIVASA.', 'ACCOUNT_DISABLED');
+  }
+}
 
 async function residentLogin(req, res) {
   const { email: mail, phone, password, deviceName, accountType } = req.valid.body;
   const user = await residentPasswordLogin({ email: mail, phone }, password);
-  // Email is shared with the panels: Master Admin accounts and gate staff never get a member / vendor app session.
-  if (user.platformRole && user.platformRole !== 'user') throw forbidden('This is a NIVASA admin account. Sign in to Master Admin instead.', 'NOT_RESIDENT_ACCOUNT');
-  if (!user.phone && (await SocietyStaff.exists({ user: user._id, role: 'gateman' }))) throw forbidden('This is a gate staff account. Choose "Gate staff" to sign in.', 'NOT_RESIDENT_ACCOUNT');
-  // Member / Vendor switch on the sign-in screen: the wrong choice is refused with a clear message.
-  const actual = user.accountType || 'member';
-  if (accountType && accountType !== actual) {
-    throw new AppError(403, 'ACCOUNT_TYPE_MISMATCH', `This ${mail ? 'email' : 'mobile number'} belongs to ${ACCOUNT_TYPE_LABEL[actual]} account. Choose "${actual === 'vendor' ? 'Vendor' : 'Member'}" to sign in.`);
-  }
+  await assertAppAccount(user, { accountType, by: mail ? 'email' : 'mobile number' });
+  // Email code after the password (skills/email-otp-auth). Old app builds (mobile sign-in) can't show the code step.
+  if (env.LOGIN_EMAIL_OTP && !mail) throw new AppError(426, 'UPDATE_REQUIRED', 'Update the NIVASA app to sign in — sign-in now uses your email and a code.');
+  const otp = await maybeLoginOtp(req, user, 'mobile', deviceName);
+  if (otp) return res.status(202).json(otp);
   const tokens = await createSession(user, 'mobile', { ...meta(req), deviceName });
   res.json({ ...tokens, isNewUser: false, ...(await profilePayload(user)) });
 }
@@ -2228,14 +2383,27 @@ async function residentLogin(req, res) {
 const gatePayload = (society, staff) => ({ society: { _id: society._id, name: society.name, code: society.code, city: society.city || null, logoUrl: mediaUrl(society.logo) }, staffId: staff._id });
 
 /** Gate staff sign in only in the app (session client "gate"); they never get a panel or member session. */
-async function gateLogin(req, res) {
-  const user = await adminPasswordLogin(req.valid.body.email, req.valid.body.password);
+async function gateStaffOf(user) {
   const staff = await SocietyStaff.findOne({ user: user._id, role: 'gateman' }).sort({ status: 1 }).lean();
-  if (!staff) throw forbidden('This is not a gate staff account. Members sign in with their mobile number; society staff use SocialPanel.', 'NOT_GATEMAN');
+  if (!staff) throw forbidden('This is not a gate staff account. Members sign in with their email; society staff use SocialPanel.', 'NOT_GATEMAN');
   if (staff.status !== 'active') throw forbidden('This gate account has been disabled by the society.', 'ACCOUNT_DISABLED');
   const society = await Society.findById(staff.society).populate('logo').lean();
   if (!society || society.status !== 'active') throw forbidden('This society is currently suspended.', 'SOCIETY_SUSPENDED');
-  const tokens = await createSession(user, 'gate', { ...meta(req), deviceName: req.valid.body.deviceName });
+  return { staff, society };
+}
+
+async function gateLogin(req, res) {
+  const user = await adminPasswordLogin(req.valid.body.email, req.valid.body.password);
+  await gateStaffOf(user);
+  const otp = await maybeLoginOtp(req, user, 'gate', req.valid.body.deviceName);
+  if (otp) return res.status(202).json(otp);
+  return finishGateLogin(req, res, user, req.valid.body.deviceName);
+}
+
+/** Creates the gate session (after the password, or after the email code). Staff + society are checked again. */
+async function finishGateLogin(req, res, user, deviceName) {
+  const { staff, society } = await gateStaffOf(user);
+  const tokens = await createSession(user, 'gate', { ...meta(req), deviceName });
   req.user = user;
   req.actorRole = 'society_gateman';
   await audit(req, { action: 'auth.gate_login', society: society._id, targetType: 'User', targetId: user._id });
@@ -4189,8 +4357,11 @@ function readBearer(req) {
 async function authenticate(req, _res, next) {
   await resolveSession(req);
   if (req.client === 'gate') throw forbidden('Gate staff accounts can only use the gate screens of the app.', 'GATE_ACCOUNT');
+  // Delivery partners (skills/delivery-partners) only reach their own screens, their account and notifications.
+  if (req.user?.accountType === 'delivery' && !DELIVERY_ALLOWED.test(req.originalUrl)) throw forbidden('Delivery partner accounts can only use the delivery screens of the app.', 'DELIVERY_ACCOUNT');
   next();
 }
+const DELIVERY_ALLOWED = /^\/api\/v1\/(me(\/|\?|$)|notifications|push-tokens|delivery\/|auth\/|banners)/;
 
 /** Like authenticate, but also admits gate sessions (sign-out, password change, /gate routes). */
 async function authenticateAny(req, _res, next) {
@@ -4246,6 +4417,7 @@ const PLATFORM_PERMISSIONS = [
   { area: 'categories', label: 'Categories', view: 'See categories', manage: 'Add, edit, delete categories' },
   { area: 'announcements', label: 'Platform notices', view: 'See notices', manage: 'Publish and archive notices' },
   { area: 'settings', label: 'Settings', view: 'See settings', manage: 'Change settings (approvals, ad durations, support contacts)' },
+  { area: 'banners', label: 'App banners', view: 'See the member and vendor dashboard banners', manage: 'Upload, order, turn on / off and delete banners' },
 ];
 const PLATFORM_PERMISSION_KEYS = new Set(PLATFORM_PERMISSIONS.flatMap((p) => (p.viewOnly ? [`${p.area}.view`] : [`${p.area}.view`, `${p.area}.manage`])));
 
@@ -4509,7 +4681,7 @@ const changePasswordBody = z.object({ currentPassword: z.string().min(1).max(200
 const residentRegisterBody = z.object({ phone, email, name: text(120, 2), password: z.string().min(10).max(200), accountType: z.enum(['member', 'vendor']).default('member'), deviceName: optText(120), shopName: text(80, 2).optional(), location: geoInput.optional() });
 // Members and vendors sign in with email + password. `phone` is still accepted for app builds released before email sign-in.
 const residentLoginBody = z
-  .object({ email: email.optional(), phone: phone.optional(), password: z.string().min(1).max(200), deviceName: optText(120), accountType: z.enum(['member', 'vendor']).optional() })
+  .object({ email: email.optional(), phone: phone.optional(), password: z.string().min(1).max(200), deviceName: optText(120), accountType: z.enum(['member', 'vendor', 'delivery']).optional() })
   .refine((v) => v.email || v.phone, { message: 'Enter your email address', path: ['email'] });
 const gateLoginBody = z.object({ email, password: z.string().min(1).max(200), deviceName: optText(120) });
 const geocodeQuery = z.object({ q: z.string().trim().min(3, 'Type at least 3 characters to search').max(120, 'Search text is too long') });
@@ -7613,7 +7785,7 @@ const ORDER_STATUS_TEXT = {
   delivered: 'Delivered',
   cancelled: 'Order cancelled',
 };
-const orderPopulate = [{ path: 'photo' }];
+const orderPopulate = [{ path: 'photo' }, { path: 'delivery.partner', select: 'name phone' }];
 
 function nextOrderStatuses(o) {
   return (ORDER_TRANSITIONS[o.status] || []).filter((s) => {
@@ -7624,6 +7796,12 @@ function nextOrderStatuses(o) {
     return true;
   });
 }
+
+/** Delivery partner on an order: name + phone for everyone who sees the order; the fee only for the vendor / platform. */
+const deliveryOf = (o, withFee) =>
+  o.delivery?.partner
+    ? { partner: { _id: o.delivery.partner._id || o.delivery.partner, name: o.delivery.partner.name || null, phone: o.delivery.partner.phone || null }, ...(withFee ? { feePaise: o.delivery.feePaise ?? null, assignedAt: o.delivery.assignedAt || null } : {}), deliveredAt: o.delivery.deliveredAt || null }
+    : null;
 
 /** as: 'member' (never vendor price / rates), 'vendor' (own order + settlement), 'platform' (everything). */
 function presentOrder(o, as) {
@@ -7649,6 +7827,7 @@ function presentOrder(o, as) {
     deliveryChargePaise: o.deliveryChargePaise || 0,
     payablePaise: o.payablePaise,
     payment: { status: o.payment?.status || 'unpaid', method: o.payment?.method || null, amountPaise: o.payment?.amountPaise ?? null, paidAt: o.payment?.paidAt || null, refundedAt: o.payment?.refundedAt || null },
+    delivery: deliveryOf(o, false),
     createdAt: o.createdAt,
     updatedAt: o.updatedAt,
   };
@@ -7666,7 +7845,9 @@ function presentOrder(o, as) {
     // payable − (commission − discount): the vendor's share whatever the pricing model of the order.
     yourEarningsPaise: o.payablePaise - ((o.commissionPaise || 0) - (o.discountPaise || 0)),
     settlement,
-    nextStatuses: as === 'vendor' ? nextOrderStatuses(o) : [],
+    delivery: deliveryOf(o, true),
+    nextStatuses: as === 'vendor' ? nextOrderStatuses(o).filter((st) => !(st === 'delivered' && o.delivery?.partner)) : [],
+    canAssign: o.fulfilment === 'delivery' && ['placed', 'confirmed', 'packed', 'shipped', 'out_for_delivery'].includes(o.status),
   };
   if (as === 'vendor') return vendorView;
   // Master Admin sees masked customer phones, like everywhere else on the platform.
@@ -7855,6 +8036,8 @@ async function vendorOrderAction(req, res) {
   const cur = await ProductOrder.findOne({ _id: req.valid.params.id, vendor: req.user._id, status: { $ne: 'awaiting_payment' } }).lean();
   if (!cur) throw notFound('Order');
   if (!nextOrderStatuses(cur).includes(to)) throw conflict(`An order that is "${ORDER_STATUS_TEXT[cur.status] || cur.status}" can't move to "${ORDER_STATUS_TEXT[to]}".`, 'INVALID_TRANSITION');
+  // A delivery partner completes it with the customer's code (skills/delivery-partners); unassign to deliver yourself.
+  if (to === 'delivered' && cur.delivery?.partner) throw conflict('A delivery partner is carrying this order. They complete it with the customer’s code — or unassign them to mark it delivered yourself.', 'PARTNER_ASSIGNED');
   if (to === 'cancelled') {
     if (!note || note.length < 3) throw badRequest('Tell the member why you are cancelling.');
     const o = await cancelOrderInternal(cur._id, 'vendor', note, { vendor: req.user._id, status: cur.status });
@@ -9946,6 +10129,491 @@ platformRouter.post('/subadmin-payouts/:id/decision', requireOwner, id, validate
 platformRouter.get('/subadmins/:id/earnings', requireOwner, id, subAdminEarningsForOwner);
 platformRouter.patch('/vendors/:id/subadmin-share', requireOwner, id, validate({ body: subAdminShareBody }), setVendorSubAdminShare);
 
+// ======================= Email codes: sign-in step, forgot password, delivery hand-over (skills/email-otp-auth) =======================
+const EMAIL_OTP_TTL_MS = 10 * 60_000;
+const EMAIL_OTP_COOLDOWN_MS = 45_000;
+const emailOtpHash = (id, code) => hmac(env.otpHashSecret, `email:${id}:${code}`);
+const otpCode = z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code');
+
+const EMAIL_OTP_TEXT = {
+  login: (code) => ({ subject: `${code} is your NIVASA sign-in code`, text: `Your NIVASA sign-in code is ${code}.\n\nIt expires in 10 minutes. If you did not try to sign in, change your password in the app.` }),
+  reset: (code) => ({ subject: `${code} is your NIVASA password reset code`, text: `Use ${code} to set a new NIVASA password. It expires in 10 minutes.\n\nIf you did not ask for this, ignore this email — your password stays the same.` }),
+  delivery: (code, x) => ({
+    subject: `${code} is the delivery code for NIVASA order ${x.orderNumber}`,
+    text: `Your order ${x.orderNumber} (${x.title}) from ${x.shopName || 'the shop'} is being delivered.\n\nGive this code to the delivery partner only after you receive the order: ${code}\n\nIt expires in 10 minutes.`,
+  }),
+};
+
+/** Emails a fresh 6-digit code (older open codes for the same purpose/email/ref stop working). Cooldown + 6 per hour. */
+async function issueEmailOtp({ purpose, user, email: to, ref, meta: m, ip, extra }) {
+  if (!mailConfigured()) throw unavailable('Email is not set up on this server yet, so a code can’t be sent.', 'EMAIL_UNAVAILABLE');
+  const key = { purpose, email: to, ...(ref ? { ref } : {}) };
+  const latest = await EmailOtp.findOne(key).sort({ createdAt: -1 }).lean();
+  // The wait applies only while the last code is still pending (a used or locked code doesn't block a new one;
+  // the hourly cap below still limits mail).
+  if (latest && !latest.consumedAt && latest.resendAvailableAt && latest.resendAvailableAt > new Date()) {
+    const wait = Math.ceil((latest.resendAvailableAt - Date.now()) / 1000);
+    throw tooMany(`Please wait ${wait}s before asking for another code.`, wait);
+  }
+  if ((await EmailOtp.countDocuments({ ...key, createdAt: { $gte: new Date(Date.now() - 3600_000) } })) >= 6) throw tooMany('Too many codes asked for. Try again in an hour.', 3600);
+  await EmailOtp.updateMany({ ...key, consumedAt: null }, { consumedAt: new Date() });
+  const code = randomCode(6);
+  const doc = new EmailOtp({ purpose, user, email: to, ref, meta: m, ip, codeHash: 'pending', expiresAt: new Date(Date.now() + EMAIL_OTP_TTL_MS), resendAvailableAt: new Date(Date.now() + EMAIL_OTP_COOLDOWN_MS) });
+  doc.codeHash = emailOtpHash(doc._id, code);
+  await doc.save();
+  if (!(await sendMail({ to, ...EMAIL_OTP_TEXT[purpose](code, extra || {}) }))) {
+    await EmailOtp.deleteOne({ _id: doc._id });
+    throw unavailable('The code email could not be sent. Try again in a minute.', 'EMAIL_UNAVAILABLE');
+  }
+  return { challengeId: doc._id, email: maskEmail(to), expiresInSeconds: EMAIL_OTP_TTL_MS / 1000, resendInSeconds: EMAIL_OTP_COOLDOWN_MS / 1000 };
+}
+
+/** Checks a code and consumes the challenge exactly once. `filter` pins purpose (and ref for deliveries). */
+async function consumeEmailOtp(challengeId, code, filter) {
+  const invalid = () => new AppError(400, 'OTP_INVALID', 'This code is no longer valid. Ask for a new one.');
+  const c = isObjectId(challengeId) ? await EmailOtp.findOne({ _id: challengeId, ...filter }).select('+codeHash') : null;
+  if (!c || c.consumedAt) throw invalid();
+  if (c.expiresAt < new Date()) throw new AppError(400, 'OTP_EXPIRED', 'This code has expired. Ask for a new one.');
+  if (c.attempts >= c.maxAttempts) throw new AppError(429, 'OTP_LOCKED', 'Too many wrong codes. Ask for a new one.');
+  if (!safeEqual(c.codeHash, emailOtpHash(c._id, code))) {
+    const u = await EmailOtp.findOneAndUpdate({ _id: c._id, consumedAt: null }, { $inc: { attempts: 1 } }, { returnDocument: 'after' });
+    const left = Math.max(0, c.maxAttempts - (u?.attempts ?? c.maxAttempts));
+    if (!left) {
+      await EmailOtp.updateOne({ _id: c._id }, { consumedAt: new Date() });
+      throw new AppError(429, 'OTP_LOCKED', 'Too many wrong codes. Ask for a new one.');
+    }
+    throw new AppError(400, 'OTP_INCORRECT', `Wrong code. ${left} attempt${left === 1 ? '' : 's'} left.`);
+  }
+  const done = await EmailOtp.findOneAndUpdate({ _id: c._id, consumedAt: null }, { consumedAt: new Date() });
+  if (!done) throw invalid();
+  return c;
+}
+
+/** Sign-in second step when LOGIN_EMAIL_OTP is on: no session yet, a code goes to the account email. */
+async function maybeLoginOtp(req, user, client, deviceName) {
+  if (!env.LOGIN_EMAIL_OTP) return null;
+  if (!user.email) throw forbidden('Your account has no email address, so a sign-in code can’t be sent. Ask your society office or NIVASA to add your email.', 'EMAIL_REQUIRED');
+  // Tapping "Login" again right after a code was sent (e.g. back from the code screen): reuse that code, no new mail.
+  const pending = await EmailOtp.findOne({ purpose: 'login', email: user.email, consumedAt: null, expiresAt: { $gt: new Date() }, resendAvailableAt: { $gt: new Date() } }).sort({ createdAt: -1 }).lean();
+  if (pending && pending.meta?.client === client) {
+    return { otpRequired: true, challengeId: pending._id, email: maskEmail(user.email), expiresInSeconds: Math.ceil((pending.expiresAt - Date.now()) / 1000), resendInSeconds: Math.ceil((pending.resendAvailableAt - Date.now()) / 1000) };
+  }
+  const r = await issueEmailOtp({ purpose: 'login', user: user._id, email: user.email, meta: { client, deviceName, accountType: user.accountType || 'member' }, ip: req.ip });
+  return { otpRequired: true, ...r };
+}
+
+const loginOtpVerifyBody = z.object({ challengeId: objectId, code: otpCode }).strict();
+const loginOtpResendBody = z.object({ challengeId: objectId }).strict();
+
+async function verifyLoginOtp(req, res) {
+  const c = await consumeEmailOtp(req.valid.body.challengeId, req.valid.body.code, { purpose: 'login' });
+  const user = await User.findById(c.user);
+  if (!user) throw unauthorized('This account can’t sign in.', 'INVALID_CREDENTIALS');
+  if (c.meta?.client === 'gate') return finishGateLogin(req, res, user, c.meta.deviceName);
+  // Everything checked at the password step is checked again: the account may have changed meanwhile.
+  await assertAppAccount(user, { accountType: c.meta?.accountType });
+  const tokens = await createSession(user, 'mobile', { ...meta(req), deviceName: c.meta?.deviceName });
+  res.json({ ...tokens, isNewUser: false, ...(await profilePayload(user)) });
+}
+
+async function resendLoginOtp(req, res) {
+  const c = await EmailOtp.findOne({ _id: req.valid.body.challengeId, purpose: 'login' }).lean();
+  if (!c || c.createdAt < new Date(Date.now() - 30 * 60_000)) throw new AppError(400, 'OTP_INVALID', 'Sign in again to get a new code.');
+  res.json({ otpRequired: true, ...(await issueEmailOtp({ purpose: 'login', user: c.user, email: c.email, meta: c.meta, ip: req.ip })) });
+}
+
+// ---------- forgot password (app accounts) ----------
+const forgotBody = z.object({ email }).strict();
+const resetOtpBody = z.object({ challengeId: objectId, code: otpCode, password: z.string().min(10, 'Password must be at least 10 characters').max(200) }).strict();
+
+/** Same answer whether or not the email has an account, so emails can't be discovered here. */
+async function forgotPassword(req, res) {
+  const mail = req.valid.body.email;
+  if (!mailConfigured()) throw unavailable('Email is not set up on this server yet, so a reset code can’t be sent. Ask your society office or NIVASA to set a new password.', 'EMAIL_UNAVAILABLE');
+  const user = await User.findOne({ email: mail, platformRole: 'user', status: { $ne: 'disabled' } }).select('_id').lean();
+  if (user) return res.json(await issueEmailOtp({ purpose: 'reset', user: user._id, email: mail, ip: req.ip }));
+  res.json({ challengeId: new mongoose.Types.ObjectId(), email: maskEmail(mail), expiresInSeconds: EMAIL_OTP_TTL_MS / 1000, resendInSeconds: EMAIL_OTP_COOLDOWN_MS / 1000 });
+}
+
+async function resetPasswordWithOtp(req, res) {
+  const { challengeId, code, password } = req.valid.body;
+  validatePasswordStrength(password);
+  const c = await consumeEmailOtp(challengeId, code, { purpose: 'reset' });
+  const user = await User.findOne({ _id: c.user, platformRole: 'user' }).select('+passwordHash');
+  if (!user) throw new AppError(400, 'OTP_INVALID', 'This code is no longer valid. Ask for a new one.');
+  user.passwordHash = await hashPassword(password);
+  user.passwordChangedAt = new Date();
+  user.failedLoginCount = 0;
+  user.lockedUntil = undefined;
+  if (!user.emailVerifiedAt) user.emailVerifiedAt = new Date();
+  if (user.status === 'pending_setup') user.status = 'active';
+  await user.save();
+  await revokeAllSessions(user._id, 'password_reset_email');
+  res.json({ ok: true });
+}
+
+router.post('/auth/login/verify', loginLimiter, validate({ body: loginOtpVerifyBody }), verifyLoginOtp);
+router.post('/auth/login/resend', loginLimiter, validate({ body: loginOtpResendBody }), resendLoginOtp);
+router.post('/auth/password/forgot', loginLimiter, validate({ body: forgotBody }), forgotPassword);
+router.post('/auth/password/reset-otp', loginLimiter, validate({ body: resetOtpBody }), resetPasswordWithOtp);
+// Local tests only: read the in-memory mail outbox (never available in production).
+if (env.MAIL_TEST_OUTBOX && !env.isProd) {
+  router.get('/dev/outbox', (req, res) => {
+    const to = String(req.query.to || '').toLowerCase();
+    res.json({ items: mailOutbox.filter((m) => !to || m.to === to).slice(-20) });
+  });
+}
+
+// ======================= Delivery partners (skills/delivery-partners) =======================
+const feePaiseField = z.number().int('Fee must be whole paise').min(0, 'Fee can’t be negative').max(1_000_000, 'Keep the fee under ₹10,000');
+const partnerCreateBody = z.object({ name: text(120, 2), email, password: z.string().min(10, 'Password must be at least 10 characters').max(200), phone: phone.optional(), feePaise: feePaiseField }).strict();
+const partnerUpdateBody = z
+  .object({ name: text(120, 2).optional(), phone: phone.nullable().optional(), feePaise: feePaiseField.optional(), status: z.enum(['active', 'disabled']).optional() })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, 'Change at least one field');
+const partnerPasswordBody = z.object({ password: z.string().min(10, 'Password must be at least 10 characters').max(200) }).strict();
+const assignBody = z.object({ partnerId: objectId.nullable() }).strict();
+const partnerStatusBody = z.object({ status: z.enum(['shipped', 'out_for_delivery']), note: optText(200) }).strict();
+const deliverBody = z.object({ challengeId: objectId, code: otpCode }).strict();
+const ASSIGNABLE = ['placed', 'confirmed', 'packed', 'shipped', 'out_for_delivery'];
+// Partner steps: packed → shipped ("Picked up") → out for delivery; delivered only with the customer's code.
+const PARTNER_STEPS = { packed: ['shipped'], shipped: ['out_for_delivery'], out_for_delivery: [] };
+
+async function partnerWallet(partnerId) {
+  const id = oid(partnerId);
+  const [d, w] = await Promise.all([
+    ProductOrder.aggregate([{ $match: { 'delivery.partner': id, status: 'delivered', 'delivery.deliveredAt': { $exists: true } } }, { $group: { _id: null, n: { $sum: 1 }, fee: { $sum: { $ifNull: ['$delivery.feePaise', 0] } } } }]),
+    DeliveryPayout.aggregate([{ $match: { partner: id, status: { $in: ['requested', 'paid'] } } }, { $group: { _id: '$status', sum: { $sum: '$amountPaise' } } }]),
+  ]);
+  const earnedPaise = d[0]?.fee || 0;
+  const paidOutPaise = w.find((x) => x._id === 'paid')?.sum || 0;
+  const requestedPaise = w.find((x) => x._id === 'requested')?.sum || 0;
+  return { earnedPaise, paidOutPaise, requestedPaise, balancePaise: earnedPaise - paidOutPaise, availablePaise: Math.max(0, earnedPaise - paidOutPaise - requestedPaise), deliveries: d[0]?.n || 0 };
+}
+
+const presentPartner = (u, extra = {}) => ({ _id: u._id, name: u.name || null, email: u.email || null, phone: u.phone || null, feePaise: u.delivery?.feePaise ?? 0, status: u.status, createdAt: u.createdAt, lastLoginAt: u.lastLoginAt || null, ...extra });
+
+async function ownPartner(req, id) {
+  const u = await User.findOne({ _id: id, accountType: 'delivery', 'delivery.vendor': req.user._id });
+  if (!u) throw notFound('Delivery partner');
+  return u;
+}
+
+async function listPartners(req, res) {
+  const items = await User.find({ accountType: 'delivery', 'delivery.vendor': req.user._id }).sort({ status: 1, name: 1 }).lean();
+  const [wallets, active] = await Promise.all([
+    Promise.all(items.map((u) => partnerWallet(u._id))),
+    ProductOrder.aggregate([{ $match: { vendor: req.user._id, 'delivery.partner': { $in: items.map((u) => u._id) }, status: { $in: ASSIGNABLE } } }, { $group: { _id: '$delivery.partner', n: { $sum: 1 } } }]),
+  ]);
+  const open = Object.fromEntries(active.map((a) => [String(a._id), a.n]));
+  res.json({ items: items.map((u, i) => presentPartner(u, { wallet: wallets[i], activeOrders: open[String(u._id)] || 0 })) });
+}
+
+async function createPartner(req, res) {
+  const b = req.valid.body;
+  validatePasswordStrength(b.password);
+  if (await User.exists({ email: b.email })) throw conflict('An account with this email already exists. Use a different email for the delivery partner.', 'EMAIL_EXISTS');
+  if (b.phone && (await User.exists({ phone: b.phone }))) throw conflict('An account with this mobile number already exists.', 'ACCOUNT_EXISTS');
+  const u = await User.create({ name: b.name, email: b.email, ...(b.phone ? { phone: b.phone } : {}), accountType: 'delivery', passwordHash: await hashPassword(b.password), status: 'active', delivery: { vendor: req.user._id, feePaise: b.feePaise, addedAt: new Date() } });
+  await audit(req, { action: 'vendor.delivery_partner_added', targetType: 'User', targetId: u._id, summary: `${b.name} · ${maskEmail(b.email)} · ${formatINR(b.feePaise)} per delivery` });
+  res.status(201).json(presentPartner(u.toObject(), { wallet: await partnerWallet(u._id), activeOrders: 0 }));
+}
+
+async function updatePartner(req, res) {
+  const u = await ownPartner(req, req.valid.params.id);
+  const b = req.valid.body;
+  if (b.phone && b.phone !== u.phone && (await User.exists({ phone: b.phone, _id: { $ne: u._id } }))) throw conflict('An account with this mobile number already exists.', 'ACCOUNT_EXISTS');
+  if (b.name !== undefined) u.name = b.name;
+  if (b.phone !== undefined) u.phone = b.phone || undefined;
+  if (b.feePaise !== undefined) u.delivery.feePaise = b.feePaise; // future assignments only; assigned orders keep their fee
+  const disabling = b.status === 'disabled' && u.status !== 'disabled';
+  if (b.status !== undefined) u.status = b.status;
+  await u.save();
+  if (disabling) await revokeAllSessions(u._id, 'vendor_disabled_partner');
+  await audit(req, { action: 'vendor.delivery_partner_updated', targetType: 'User', targetId: u._id, summary: Object.keys(b).join(', ') });
+  res.json(presentPartner(u.toObject(), { wallet: await partnerWallet(u._id) }));
+}
+
+async function setPartnerPassword(req, res) {
+  const u = await ownPartner(req, req.valid.params.id);
+  validatePasswordStrength(req.valid.body.password);
+  const full = await User.findById(u._id).select('+passwordHash');
+  full.passwordHash = await hashPassword(req.valid.body.password);
+  full.passwordChangedAt = new Date();
+  full.failedLoginCount = 0;
+  full.lockedUntil = undefined;
+  await full.save();
+  await revokeAllSessions(u._id, 'vendor_set_partner_password');
+  await audit(req, { action: 'vendor.delivery_partner_password', targetType: 'User', targetId: u._id, summary: u.name });
+  res.json({ ok: true });
+}
+
+/** Vendor assigns (or with partnerId null, unassigns) a delivery partner. The fee is snapshotted on the order. */
+async function assignOrderPartner(req, res) {
+  const o = await ProductOrder.findOne({ _id: req.valid.params.id, vendor: req.user._id }).lean();
+  if (!o) throw notFound('Order');
+  if (o.fulfilment !== 'delivery') throw conflict('This order is collected at the shop — there is nothing to deliver.', 'PICKUP_ORDER');
+  if (!ASSIGNABLE.includes(o.status)) throw conflict('Only orders that are not yet delivered or cancelled can be assigned.', 'INVALID_TRANSITION');
+  const now = new Date();
+  let update;
+  let note;
+  let partner = null;
+  if (req.valid.body.partnerId) {
+    partner = await ownPartner(req, req.valid.body.partnerId);
+    if (partner.status !== 'active') throw conflict('This delivery partner is disabled. Turn them back on first.', 'PARTNER_DISABLED');
+    update = { $set: { delivery: { partner: partner._id, feePaise: partner.delivery?.feePaise ?? 0, assignedAt: now } } };
+    note = `Assigned to ${partner.name || 'a delivery partner'}`;
+  } else {
+    if (!o.delivery?.partner) return res.json(presentOrder(await ProductOrder.findById(o._id).populate(orderPopulate).lean(), 'vendor'));
+    update = { $unset: { delivery: 1 } };
+    note = 'Delivery partner removed';
+  }
+  const r = await ProductOrder.findOneAndUpdate({ _id: o._id, vendor: req.user._id, status: { $in: ASSIGNABLE } }, { ...update, $push: { timeline: { status: o.status, note, by: req.user._id, at: now } } }, { returnDocument: 'after' }).populate(orderPopulate).lean();
+  if (!r) throw conflict('This order changed — refresh and try again.', 'INVALID_TRANSITION');
+  await audit(req, { action: partner ? 'vendor.order_assigned' : 'vendor.order_unassigned', targetType: 'ProductOrder', targetId: o._id, summary: `${o.orderNumber}: ${note}` });
+  if (partner) notifyUsers([partner._id], { type: 'order', title: 'New delivery', body: `${o.orderNumber} · ${o.title}${o.address ? ` → ${o.address.slice(0, 60)}` : ''}`, route: 'Deliveries', id: String(o._id) }).catch(() => {});
+  if (o.delivery?.partner && String(o.delivery.partner) !== String(partner?._id || '')) notifyUsers([o.delivery.partner], { type: 'order', title: 'Delivery taken off you', body: `${o.orderNumber} was reassigned by the shop.`, route: 'Deliveries' }).catch(() => {});
+  res.json(presentOrder(r, 'vendor'));
+}
+
+const presentPayoutFor = (p, opts) => ({ ...presentWithdrawal(p, opts), ...(p.partner?.name !== undefined ? { partner: { _id: p.partner._id, name: p.partner.name || null, email: p.partner.email || null } } : {}) });
+
+async function vendorDeliveryPayouts(req, res) {
+  const filter = { vendor: req.user._id, ...(['requested', 'paid', 'rejected'].includes(req.query.status) ? { status: req.query.status } : {}) };
+  const page$ = await pagedFind(DeliveryPayout, filter, req.valid.query, { select: '+payTo.accountEnc', populate: [{ path: 'partner', select: 'name email' }] });
+  res.json({ ...page$, items: page$.items.map((p) => presentPayoutFor(p, { reveal: p.status === 'requested' })) });
+}
+
+async function decideDeliveryPayout(req, res) {
+  const { decision, reference, note } = req.valid.body;
+  const w = await DeliveryPayout.findOneAndUpdate(
+    { _id: req.valid.params.id, vendor: req.user._id, status: 'requested' },
+    { $set: { status: decision, reference: decision === 'paid' ? reference : undefined, decisionNote: note, decidedBy: req.user._id, decidedAt: new Date() } },
+    { returnDocument: 'after' },
+  )
+    .populate('partner', 'name email')
+    .lean();
+  if (!w) throw conflict('This withdrawal was already decided — refresh the list.', 'INVALID_TRANSITION');
+  await audit(req, { action: `vendor.delivery_payout_${decision}`, targetType: 'DeliveryPayout', targetId: w._id, summary: `${formatINR(w.amountPaise)} · ${w.partner?.name || ''}${decision === 'paid' ? ` · ref ${reference}` : ` · ${note}`}` });
+  notifyUsers([w.partner?._id], { type: 'order', title: decision === 'paid' ? 'Withdrawal paid' : 'Withdrawal rejected', body: decision === 'paid' ? `${formatINR(w.amountPaise)} was paid to you. Reference ${reference}.` : note, route: 'DeliveryWallet' }).catch(() => {});
+  res.json(presentPayoutFor(w));
+}
+
+vendorRouter.get('/delivery-partners', listPartners);
+vendorRouter.post('/delivery-partners', validate({ body: partnerCreateBody }), createPartner);
+vendorRouter.patch('/delivery-partners/:id', id$1, validate({ body: partnerUpdateBody }), updatePartner);
+vendorRouter.post('/delivery-partners/:id/password', id$1, validate({ body: partnerPasswordBody }), setPartnerPassword);
+vendorRouter.post('/orders/:id/assign', id$1, validate({ body: assignBody }), assignOrderPartner);
+vendorRouter.get('/delivery-payouts', page, vendorDeliveryPayouts);
+vendorRouter.post('/delivery-payouts/:id/decision', id$1, validate({ body: payoutDecisionBody }), decideDeliveryPayout);
+
+// ---------- the delivery partner's own screens ----------
+const deliveryRouter = Router();
+function requireDeliveryPartner(req, _res, next) {
+  if (req.user.accountType !== 'delivery' || !req.user.delivery?.vendor) throw forbidden('This is for delivery partner accounts only.', 'DELIVERY_ONLY');
+  next();
+}
+deliveryRouter.use(authenticate, requireDeliveryPartner);
+
+/** What a partner sees: the customer's name, phone, address and what to collect — never the vendor's money. */
+function presentDeliveryOrder(o) {
+  const cod = o.paymentMethod === 'cod' && o.payment?.status === 'unpaid';
+  return {
+    _id: o._id,
+    orderNumber: o.orderNumber,
+    title: o.title,
+    unit: o.unit || null,
+    quantity: o.quantity,
+    photoUrl: mediaUrl(o.photo?.mimeType ? o.photo : null),
+    status: o.status,
+    statusText: ORDER_STATUS_TEXT[o.status] || o.status,
+    customer: { name: o.customerName || null, phone: o.customerPhone || null },
+    address: o.address || null,
+    note: o.note || null,
+    shopName: o.shopName || null,
+    pickupAddress: o.pickupAddress || null,
+    paymentMethod: o.paymentMethod,
+    collectPaise: cod ? o.payablePaise : 0,
+    feePaise: o.delivery?.feePaise ?? 0,
+    assignedAt: o.delivery?.assignedAt || null,
+    deliveredAt: o.delivery?.deliveredAt || null,
+    nextStatuses: PARTNER_STEPS[o.status] || [],
+    canDeliver: ['shipped', 'out_for_delivery'].includes(o.status),
+    timeline: (o.timeline || []).map((t) => ({ status: t.status, note: t.note || null, at: t.at })),
+    createdAt: o.createdAt,
+  };
+}
+
+async function myDeliveryOrder(req) {
+  const o = await ProductOrder.findOne({ _id: req.valid.params.id, 'delivery.partner': req.user._id }).populate('photo').lean();
+  if (!o) throw notFound('Delivery');
+  return o;
+}
+
+async function deliveryMe(req, res) {
+  const shop = await VendorProfile.findOne({ user: req.user.delivery.vendor }).select('shopName businessName').lean();
+  res.json({ user: { _id: req.user._id, name: req.user.name, email: req.user.email, phone: req.user.phone || null }, shop: { _id: req.user.delivery.vendor, name: shop?.shopName || shop?.businessName || null }, feePaise: req.user.delivery.feePaise ?? 0, wallet: await partnerWallet(req.user._id) });
+}
+
+async function deliveryOrders(req, res) {
+  const done = req.query.tab === 'done';
+  const filter = { 'delivery.partner': req.user._id, status: done ? { $in: ['delivered', 'cancelled'] } : { $in: ASSIGNABLE } };
+  const page$ = await pagedFind(ProductOrder, filter, { ...req.valid.query, sort: done ? '-updatedAt' : 'createdAt' }, { sortable: ['createdAt', 'updatedAt'], populate: [{ path: 'photo' }] });
+  const counts = await ProductOrder.aggregate([{ $match: { 'delivery.partner': req.user._id, status: { $in: ASSIGNABLE } } }, { $group: { _id: '$status', n: { $sum: 1 } } }]);
+  res.json({ ...page$, items: page$.items.map(presentDeliveryOrder), active: counts.reduce((a, c) => a + c.n, 0) });
+}
+
+async function deliveryOrder(req, res) {
+  res.json(presentDeliveryOrder(await myDeliveryOrder(req)));
+}
+
+async function deliveryStep(req, res) {
+  const o = await myDeliveryOrder(req);
+  const to = req.valid.body.status;
+  if (!(PARTNER_STEPS[o.status] || []).includes(to)) throw conflict(o.status === 'placed' || o.status === 'confirmed' ? 'The shop hasn’t packed this order yet.' : `An order that is "${ORDER_STATUS_TEXT[o.status] || o.status}" can't move to "${ORDER_STATUS_TEXT[to]}".`, 'INVALID_TRANSITION');
+  const now = new Date();
+  const r = await ProductOrder.findOneAndUpdate({ _id: o._id, 'delivery.partner': req.user._id, status: o.status }, { $set: { status: to }, $push: { timeline: { status: to, note: req.valid.body.note || (to === 'shipped' ? 'Picked up by the delivery partner' : undefined), by: req.user._id, at: now } } }, { returnDocument: 'after' }).populate('photo').lean();
+  if (!r) throw conflict('This order changed — refresh and try again.', 'INVALID_TRANSITION');
+  notifyUsers([o.customer], { type: 'order', title: ORDER_STATUS_TEXT[to], body: `${o.orderNumber} · ${o.title}`, route: 'MyOrders', id: String(o._id) }).catch(() => {});
+  res.json(presentDeliveryOrder(r));
+}
+
+/** Emails the customer the hand-over code (resend = call again after the cooldown). */
+async function deliveryOtp(req, res) {
+  const o = await myDeliveryOrder(req);
+  if (!['shipped', 'out_for_delivery'].includes(o.status)) throw conflict('Pick the order up first, then ask for the customer’s code at the door.', 'INVALID_TRANSITION');
+  const customer = await User.findById(o.customer).select('email').lean();
+  if (!customer?.email) throw conflict('This customer has no email address, so a code can’t be sent. Ask the shop to unassign you and mark it delivered.', 'CUSTOMER_NO_EMAIL');
+  const r = await issueEmailOtp({ purpose: 'delivery', user: o.customer, email: customer.email, ref: o._id, ip: req.ip, extra: { orderNumber: o.orderNumber, title: o.title, shopName: o.shopName } });
+  notifyUsers([o.customer], { type: 'order', title: 'Your delivery code was emailed', body: `${o.orderNumber}: give the code to the delivery partner only after you receive the order.`, route: 'MyOrders', id: String(o._id) }).catch(() => {});
+  res.json(r);
+}
+
+/** The customer's code completes the delivery: order delivered, COD settled once, the fee lands in the wallet. */
+async function deliveryComplete(req, res) {
+  const o = await myDeliveryOrder(req);
+  if (!['shipped', 'out_for_delivery'].includes(o.status)) throw conflict(o.status === 'delivered' ? 'This order is already delivered.' : 'Pick the order up first.', 'INVALID_TRANSITION');
+  await consumeEmailOtp(req.valid.body.challengeId, req.valid.body.code, { purpose: 'delivery', ref: o._id });
+  const now = new Date();
+  const $set = { status: 'delivered', 'delivery.deliveredAt': now };
+  if (o.paymentMethod === 'cod' && o.payment?.status === 'unpaid') $set.payment = await withSubAdminShare(o.vendor, { status: 'paid', method: 'cash', paidAt: now, ...orderSettlement(o, o.payablePaise) });
+  const r = await ProductOrder.findOneAndUpdate(
+    { _id: o._id, 'delivery.partner': req.user._id, status: { $in: ['shipped', 'out_for_delivery'] } },
+    { $set, $push: { timeline: { status: 'delivered', note: `Delivered by ${req.user.name || 'the delivery partner'} (customer code verified)`, by: req.user._id, at: now } } },
+    { returnDocument: 'after' },
+  )
+    .populate('photo')
+    .lean();
+  if (!r) throw conflict('This order changed — refresh and try again.', 'INVALID_TRANSITION');
+  await audit(req, { action: 'delivery.order_delivered', targetType: 'ProductOrder', targetId: o._id, summary: `${o.orderNumber} · fee ${formatINR(o.delivery?.feePaise || 0)}${$set.payment ? ` · COD ${formatINR(o.payablePaise)}` : ''}` });
+  notifyUsers([o.customer], { type: 'order', title: 'Delivered', body: `${o.orderNumber} · ${o.title}`, route: 'MyOrders', id: String(o._id) }).catch(() => {});
+  notifyUsers([o.vendor], { type: 'order', title: 'Order delivered', body: `${o.orderNumber} delivered by ${req.user.name || 'your delivery partner'}${$set.payment ? ` · collect ${formatINR(o.payablePaise)} cash from them` : ''}`, route: 'VendorOrders', id: String(o._id) }).catch(() => {});
+  res.json(presentDeliveryOrder(r));
+}
+
+async function deliveryWallet(req, res) {
+  const id = req.user._id;
+  const [wallet, recent, withdrawals] = await Promise.all([
+    partnerWallet(id),
+    ProductOrder.find({ 'delivery.partner': id, status: 'delivered', 'delivery.deliveredAt': { $exists: true } }).select('orderNumber title delivery').sort({ 'delivery.deliveredAt': -1 }).limit(50).lean(),
+    DeliveryPayout.find({ partner: id }).sort({ createdAt: -1 }).limit(50).lean(),
+  ]);
+  res.json({ wallet, items: recent.map((o) => ({ _id: o._id, orderNumber: o.orderNumber, title: o.title, deliveredAt: o.delivery?.deliveredAt, feePaise: o.delivery?.feePaise ?? 0 })), withdrawals: withdrawals.map((w) => presentWithdrawal(w)) });
+}
+
+async function deliveryWithdraw(req, res) {
+  const b = req.valid.body;
+  if (b.method === 'bank' && !env.kycKey) throw unavailable('Bank withdrawals are not set up on this server yet. Use UPI.', 'KYC_UNAVAILABLE');
+  const wallet = await partnerWallet(req.user._id);
+  if (wallet.requestedPaise > 0) throw conflict('You already have a withdrawal waiting for the shop. Wait until it is paid or rejected.', 'WITHDRAWAL_OPEN');
+  if (b.amountPaise > wallet.availablePaise) throw badRequest(`You can withdraw up to ${formatINR(wallet.availablePaise)}.`);
+  const payTo = b.method === 'upi' ? { method: 'upi', upiId: b.upiId } : { method: 'bank', accountHolder: b.accountHolder, accountEnc: encryptKyc(b.accountNumber), accountLast4: b.accountNumber.slice(-4), ifsc: b.ifsc };
+  let w;
+  try {
+    w = await DeliveryPayout.create({ partner: req.user._id, vendor: req.user.delivery.vendor, amountPaise: b.amountPaise, payTo, note: b.note });
+  } catch (err) {
+    if (err?.code === 11000) throw conflict('You already have a withdrawal waiting for the shop.', 'WITHDRAWAL_OPEN');
+    throw err;
+  }
+  await audit(req, { action: 'delivery.withdrawal_requested', targetType: 'DeliveryPayout', targetId: w._id, summary: `${formatINR(b.amountPaise)} to ${b.method === 'upi' ? b.upiId : `a/c ••${payTo.accountLast4}`}` });
+  notifyUsers([req.user.delivery.vendor], { type: 'order', title: 'Delivery partner withdrawal', body: `${req.user.name || 'A delivery partner'} asked for ${formatINR(b.amountPaise)}.`, route: 'DeliveryPartners' }).catch(() => {});
+  res.status(201).json(presentWithdrawal(w.toObject()));
+}
+
+deliveryRouter.get('/me', deliveryMe);
+deliveryRouter.get('/orders', page, deliveryOrders);
+deliveryRouter.get('/orders/:id', id$1, deliveryOrder);
+deliveryRouter.post('/orders/:id/status', id$1, validate({ body: partnerStatusBody }), deliveryStep);
+deliveryRouter.post('/orders/:id/otp', id$1, deliveryOtp);
+deliveryRouter.post('/orders/:id/deliver', id$1, validate({ body: deliverBody }), deliveryComplete);
+deliveryRouter.get('/wallet', deliveryWallet);
+deliveryRouter.post('/wallet/withdrawals', validate({ body: withdrawalBody }), deliveryWithdraw);
+
+// ======================= App banners (skills/app-banners) =======================
+const BANNER_LIMIT = 10;
+const bannerCreateBody = z.object({ audience: z.enum(['member', 'vendor']), imageId: objectId, title: optText(120), active: z.boolean().default(true) }).strict();
+const bannerUpdateBody = z
+  .object({ title: z.string().trim().max(120).nullable().optional(), active: z.boolean().optional(), sort: z.number().int().min(0).max(1000).optional() })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, 'Change at least one field');
+const presentBanner = (b) => ({ _id: b._id, audience: b.audience, title: b.title || null, active: b.active, sort: b.sort, imageUrl: mediaUrl(b.image), createdAt: b.createdAt });
+
+async function listBannersPlatform(_req, res) {
+  const items = await Banner.find({}).populate('image').sort({ sort: 1, createdAt: 1 }).lean();
+  res.json({ member: items.filter((b) => b.audience === 'member').map(presentBanner), vendor: items.filter((b) => b.audience === 'vendor').map(presentBanner), limit: BANNER_LIMIT });
+}
+
+async function uploadBannerImage(req, res) {
+  if (!req.file) throw badRequest('Choose an image to upload');
+  if (req.file.size > 5 * 1024 * 1024) throw badRequest('Banner images must be 5 MB or smaller');
+  const media = await storeUpload(req.file, { owner: req.user._id, society: null, purpose: 'banner' });
+  res.status(201).json({ _id: media._id, url: mediaUrl(media), mimeType: media.mimeType, size: media.size });
+}
+
+async function createBanner(req, res) {
+  const b = req.valid.body;
+  if (!(await UploadedMedia.exists({ _id: b.imageId, purpose: 'banner' }))) throw badRequest('Upload the banner image again');
+  if ((await Banner.countDocuments({ audience: b.audience })) >= BANNER_LIMIT) throw conflict(`At most ${BANNER_LIMIT} banners per screen. Delete one first.`, 'BANNER_LIMIT');
+  const last = await Banner.findOne({ audience: b.audience }).sort({ sort: -1 }).select('sort').lean();
+  const doc = await Banner.create({ audience: b.audience, image: b.imageId, title: b.title, active: b.active, sort: (last?.sort ?? -1) + 1, createdBy: req.user._id });
+  await audit(req, { action: 'platform.banner_created', targetType: 'Banner', targetId: doc._id, summary: `${b.audience} banner${b.title ? `: ${b.title}` : ''}` });
+  res.status(201).json(presentBanner(await Banner.findById(doc._id).populate('image').lean()));
+}
+
+async function updateBanner(req, res) {
+  const b = req.valid.body;
+  const $set = {};
+  if (b.title !== undefined) $set.title = b.title || undefined;
+  if (b.active !== undefined) $set.active = b.active;
+  if (b.sort !== undefined) $set.sort = b.sort;
+  const doc = await Banner.findOneAndUpdate({ _id: req.valid.params.id }, { $set }, { returnDocument: 'after' }).populate('image').lean();
+  if (!doc) throw notFound('Banner');
+  await audit(req, { action: 'platform.banner_updated', targetType: 'Banner', targetId: doc._id, summary: Object.keys(b).join(', ') });
+  res.json(presentBanner(doc));
+}
+
+async function deleteBanner(req, res) {
+  const doc = await Banner.findOneAndDelete({ _id: req.valid.params.id }).lean();
+  if (!doc) throw notFound('Banner');
+  await audit(req, { action: 'platform.banner_deleted', targetType: 'Banner', targetId: doc._id, summary: `${doc.audience} banner` });
+  res.json({ ok: true });
+}
+
+/** App: active banners for the caller's own screen (members → member home, vendors → vendor dashboard). */
+async function appBanners(req, res) {
+  const audience = req.user.accountType === 'vendor' ? 'vendor' : req.user.accountType === 'delivery' ? null : 'member';
+  if (!audience) return res.json({ items: [] });
+  const items = await Banner.find({ audience, active: true }).populate('image').sort({ sort: 1, createdAt: 1 }).limit(BANNER_LIMIT).lean();
+  res.json({ items: items.filter((b) => b.image).map((b) => ({ _id: b._id, title: b.title || null, imageUrl: mediaUrl(b.image) })) });
+}
+
+platformRouter.get('/banners', requirePlatformPerm('banners.view'), listBannersPlatform);
+platformRouter.post('/banners/uploads', requirePlatformPerm('banners.manage'), drainUnreadBody, uploadLimiter, uploadMiddleware, uploadBannerImage);
+platformRouter.post('/banners', requirePlatformPerm('banners.manage'), validate({ body: bannerCreateBody }), createBanner);
+platformRouter.patch('/banners/:id', requirePlatformPerm('banners.manage'), id, validate({ body: bannerUpdateBody }), updateBanner);
+platformRouter.delete('/banners/:id', requirePlatformPerm('banners.manage'), id, deleteBanner);
+router.get('/banners', authenticate, appBanners);
+
 platformRouter.get('/vendors', requirePlatformPerm('vendors.view'), page, listVendors);
 platformRouter.post('/vendors', requirePlatformPerm('vendors.manage'), validate({ body: adminVendorCreate }), createVendorByAdmin);
 platformRouter.post('/vendors/uploads', requirePlatformPerm('vendors.manage'), drainUnreadBody, uploadLimiter, uploadMiddleware, adminVendorUpload);
@@ -10033,6 +10701,7 @@ function createApp() {
   app.use('/api/v1/platform', platformRouter);
   app.use('/api/v1/vendor', vendorRouter);
   app.use('/api/v1/gate', gateRouter);
+  app.use('/api/v1/delivery', deliveryRouter);
   app.use('/api/v1', listingsRouter);
 
   app.use(notFoundHandler);

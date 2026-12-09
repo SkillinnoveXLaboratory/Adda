@@ -49,7 +49,7 @@ function SessionAwareAuth({ children }) {
 }
 
 function Gate({ fontsReady }) {
-  const { status, isMember, isVendor, isGate, bootError, retryBoot, activeMembership } = useAuth();
+  const { status, isMember, isVendor, isGate, isDelivery, bootError, retryBoot, activeMembership } = useAuth();
   const toast = useToast();
   const ready = fontsReady && status !== 'booting';
   const wasMember = useRef(null);
@@ -65,7 +65,7 @@ function Gate({ fontsReady }) {
     wasMember.current = isMember;
   }, [status, isMember, activeMembership, toast]);
 
-  // The native splash is plain white; once fonts are in, hand over to the branded splash for SPLASH_MIN_MS.
+  // The native splash shows the NIVASA launch badge on white; once fonts are in, hand over to the branded splash for SPLASH_MIN_MS.
   useEffect(() => {
     if (!fontsReady) return undefined;
     SplashScreen.hideAsync().catch(() => {});
@@ -78,6 +78,8 @@ function Gate({ fontsReady }) {
   const signedIn = status === 'signedIn';
   // Gate staff sessions reach only the (gate) group; members and vendors never reach it.
   const person = signedIn && !isGate;
+  // Delivery partners (skills/delivery-partners): the (delivery) group + their account screens only.
+  const resident = person && !isDelivery;
   let app = null;
   if (ready && status === 'offline') {
     app = (
@@ -93,14 +95,14 @@ function Gate({ fontsReady }) {
         <Stack.Protected guard={!signedIn} redirectTo="/">
           <Stack.Screen name="(auth)" options={{ animation: 'fade' }} />
         </Stack.Protected>
-        <Stack.Protected guard={person && !isMember && !isVendor} redirectTo="/">
+        <Stack.Protected guard={resident && !isMember && !isVendor} redirectTo="/">
           <Stack.Screen name="(onboarding)" options={{ animation: 'fade' }} />
         </Stack.Protected>
-        <Stack.Protected guard={person && isMember && !isVendor} redirectTo="/">
+        <Stack.Protected guard={resident && isMember && !isVendor} redirectTo="/">
           <Stack.Screen name="(member)" options={{ animation: 'fade' }} />
         </Stack.Protected>
         {/* Vendors: their own area only — never society onboarding or member screens. */}
-        <Stack.Protected guard={person && isVendor} redirectTo="/">
+        <Stack.Protected guard={resident && isVendor} redirectTo="/">
           <Stack.Screen name="(vendor)" options={{ animation: 'fade' }} />
         </Stack.Protected>
         <Stack.Protected guard={person} redirectTo="/">
@@ -108,6 +110,9 @@ function Gate({ fontsReady }) {
         </Stack.Protected>
         <Stack.Protected guard={signedIn && isGate} redirectTo="/">
           <Stack.Screen name="(gate)" options={{ animation: 'fade' }} />
+        </Stack.Protected>
+        <Stack.Protected guard={person && isDelivery} redirectTo="/">
+          <Stack.Screen name="(delivery)" options={{ animation: 'fade' }} />
         </Stack.Protected>
       </Stack>
     );

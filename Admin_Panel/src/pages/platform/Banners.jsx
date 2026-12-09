@@ -1,0 +1,196 @@
+import { useRef, useState } from 'react';
+import { api } from '../../lib/api.js';
+import { useAuth } from '../../lib/auth.jsx';
+import { useAction, useQuery } from '../../lib/hooks.js';
+import { formatDate } from '../../lib/format.js';
+import { checkUpload } from '../../lib/validation.js';
+import { Alert, Badge, Button, Card, EmptyState, Icon, PageHeader, PageSkeleton, QueryState, Tabs } from '../../components/ui.jsx';
+import { Field, Input, Toggle } from '../../components/Form.jsx';
+import { ConfirmDialog, Modal } from '../../components/Modal.jsx';
+import { useToast } from '../../components/Toast.jsx';
+
+const AUDIENCES = [
+  { value: 'member', label: 'Member home', icon: 'fa-solid fa-house-user' },
+  { value: 'vendor', label: 'Vendor dashboard', icon: 'fa-solid fa-store' },
+];
+const MAX_MB = 5;
+
+/** Upload one banner image, then save it with an optional title (alt text — never drawn on the image). */
+function AddBannerModal({ audience, onClose, onSaved }) {
+  const toast = useToast();
+  const fileRef = useRef(null);
+  const [media, setMedia] = useState(null);
+  const [title, setTitle] = useState('');
+  const [active, setActive] = useState(true);
+  const [error, setError] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const pick = async (file) => {
+    if (!file) return;
+    const problem = checkUpload(file, { allowPdf: false, maxBytes: MAX_MB * 1024 * 1024 });
+    if (problem) return setError(problem);
+    setError(null);
+    setUploading(true);
+    try {
+      setMedia(await api.upload('/platform/banners/uploads', file));
+    } catch (err) {
+      setError(err?.message || 'Upload failed. Try again.');
+    } finally {
+      setUploading(false);
+    }
+  };
+  const save = async () => {
+    if (!media?._id) return setError('Choose an image first');
+    setSaving(true);
+    try {
+      await api.post('/platform/banners', { audience, imageId: media._id, title: title.trim() || undefined, active });
+      toast.success('Banner added');
+      onSaved();
+    } catch (err) {
+      setError(err?.message || 'Could not save the banner.');
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      busy={saving}
+      icon="fa-regular fa-image"
+      title={`Add a banner · ${AUDIENCES.find((a) => a.value === audience)?.label}`}
+      subtitle="JPG, PNG or WebP up to 5 MB. Best size 1000 × 400 px (5 : 2) — wider images are cropped at the sides."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button icon="fa-regular fa-floppy-disk" loading={saving} disabledReason={uploading ? 'Wait for the upload to finish' : !media ? 'Choose an image first' : null} onClick={save} data-testid="banner-save">
+            Add banner
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4" data-testid="banner-form">
+        <button
+          type="button"
+          onClick={() => fileRef.current?.click()}
+          className="relative flex aspect-[5/2] w-full items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-gray-200 bg-gray-50 text-gray-400 transition-colors hover:border-brand hover:text-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+          aria-label={media ? 'Replace the banner image' : 'Choose a banner image'}
+        >
+          {media?.url ? <img src={media.url} alt="" className="h-full w-full object-cover" /> : null}
+          <span className={media ? 'absolute bottom-2 right-2 rounded-full bg-white/90 px-3 py-1 text-[11px] font-semibold text-gray-700 shadow' : 'flex flex-col items-center gap-2 text-xs font-semibold'}>
+            {uploading ? (
+              'Uploading…'
+            ) : media ? (
+              'Replace image'
+            ) : (
+              <>
+                <Icon name="fa-regular fa-image" className="text-2xl" /> Choose an image
+              </>
+            )}
+          </span>
+        </button>
+        <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => (pick(e.target.files?.[0]), (e.target.value = ''))} data-testid="banner-file" />
+        {error && (
+          <p className="text-[11px] font-medium text-rose-500" role="alert">
+            {error}
+          </p>
+        )}
+        <Field label="Title (optional)" htmlFor="banner-title" hint="For screen readers and your own reference. It is not shown on the image.">
+          <Input id="banner-title" name="title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="e.g. Diwali offers" />
+        </Field>
+        <Toggle checked={active} onChange={setActive} name="active" label="Show in the app now" description="Turn off to save it without showing it yet." />
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * Master Admin → App banners (area `banners`): the images on the member home and vendor dashboard in the app
+ * (skills/app-banners). The app shows active ones in this order as a swipeable carousel, without any text on top.
+ */
+export default function Banners() {
+  const { canManage } = useAuth();
+  const toast = useToast();
+  const manage = canManage('banners');
+  const [audience, setAudience] = useState('member');
+  const q = useQuery(() => api.get('/platform/banners'), []);
+  const [adding, setAdding] = useState(false);
+  const [deleting, setDeleting] = useState(null);
+  const [update, updating] = useAction((id, body) => api.patch(`/platform/banners/${id}`, body), { toast, onDone: q.reload });
+  // Reorder = swap the two banners' positions.
+  const [swap, swapping] = useAction((a, b) => Promise.all([api.patch(`/platform/banners/${a._id}`, { sort: b.sort }), api.patch(`/platform/banners/${b._id}`, { sort: a.sort })]), { toast, onDone: q.reload });
+  const [remove, removing] = useAction((id) => api.del(`/platform/banners/${id}`), { toast, success: 'Banner deleted', onDone: () => (setDeleting(null), q.reload()) });
+  return (
+    <div data-testid="banners-page">
+      <PageHeader
+        title="App banners"
+        subtitle="Images shown at the top of the member home screen and the vendor dashboard in the NIVASA app. Active banners rotate every 5 seconds in this order; members and vendors can swipe them."
+        actions={
+          manage && (
+            <Button icon="fa-solid fa-plus" disabledReason={q.data && q.data[audience].length >= q.data.limit ? `At most ${q.data.limit} banners per screen` : null} onClick={() => setAdding(true)} data-testid="banner-add">
+              Add banner
+            </Button>
+          )
+        }
+      />
+      <Tabs className="mb-4 flex-wrap" tabs={AUDIENCES.map((a) => ({ ...a, count: q.data ? q.data[a.value].filter((b) => b.active).length : undefined }))} value={audience} onChange={setAudience} />
+      <QueryState query={q} skeleton={<PageSkeleton rows={3} />}>
+        {(d) => {
+          const items = d[audience];
+          if (!items.length)
+            return (
+              <Card>
+                <EmptyState icon="fa-regular fa-images" title="No banners yet" message={`The app shows the plain building photo on the ${audience === 'member' ? 'member home' : 'vendor dashboard'} until you add one.`} action={manage && <Button icon="fa-solid fa-plus" onClick={() => setAdding(true)}>Add banner</Button>} />
+              </Card>
+            );
+          return (
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2 2xl:grid-cols-3" data-testid="banner-list">
+              {items.map((b, i) => (
+                <Card key={b._id} padded={false} className={b.active ? '' : 'opacity-70'}>
+                  <div className="relative aspect-[5/2] w-full overflow-hidden rounded-t-xl bg-gray-100">
+                    {b.imageUrl ? <img src={b.imageUrl} alt={b.title || 'Banner'} className="h-full w-full object-cover" loading="lazy" /> : null}
+                    <span className="absolute left-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold text-gray-700 shadow">#{i + 1}</span>
+                  </div>
+                  <div className="space-y-3 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-gray-800">{b.title || <span className="text-gray-400">No title</span>}</p>
+                        <p className="text-[11px] text-gray-400">Added {formatDate(b.createdAt)}</p>
+                      </div>
+                      <Badge tone={b.active ? 'success' : 'neutral'}>{b.active ? 'Showing' : 'Hidden'}</Badge>
+                    </div>
+                    {manage && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button size="xs" variant="ghost" icon="fa-solid fa-arrow-up" disabledReason={i === 0 ? 'Already first' : null} loading={swapping} onClick={() => swap(b, items[i - 1])} aria-label="Move earlier">
+                          Earlier
+                        </Button>
+                        <Button size="xs" variant="ghost" icon="fa-solid fa-arrow-down" disabledReason={i === items.length - 1 ? 'Already last' : null} loading={swapping} onClick={() => swap(b, items[i + 1])} aria-label="Move later">
+                          Later
+                        </Button>
+                        <Button size="xs" variant="outline" icon={b.active ? 'fa-regular fa-eye-slash' : 'fa-regular fa-eye'} loading={updating} onClick={() => update(b._id, { active: !b.active })} data-testid="banner-toggle">
+                          {b.active ? 'Hide' : 'Show'}
+                        </Button>
+                        <Button size="xs" variant="danger-outline" icon="fa-regular fa-trash-can" className="ml-auto" onClick={() => setDeleting(b)} data-testid="banner-delete">
+                          Delete
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </Card>
+              ))}
+            </div>
+          );
+        }}
+      </QueryState>
+      {!manage && (
+        <Alert tone="info" className="mt-5">
+          You can see the banners. Adding, ordering or deleting them needs the “App banners · manage” permission.
+        </Alert>
+      )}
+      {adding && <AddBannerModal audience={audience} onClose={() => setAdding(false)} onSaved={() => (setAdding(false), q.reload())} />}
+      <ConfirmDialog open={Boolean(deleting)} onClose={() => setDeleting(null)} onConfirm={() => remove(deleting._id)} busy={removing} title="Delete banner" confirmLabel="Delete" message="It disappears from the app straight away. This can’t be undone — you can upload the image again later." />
+    </div>
+  );
+}

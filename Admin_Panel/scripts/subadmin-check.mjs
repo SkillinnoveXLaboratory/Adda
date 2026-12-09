@@ -93,6 +93,7 @@ const AREAS = {
   categories: { read: ['GET', '/platform/categories'], write: ['POST', '/platform/categories', {}] },
   announcements: { read: ['GET', '/platform/announcements'], write: ['POST', `/platform/announcements/${FAKE}/archive`] },
   settings: { read: ['GET', '/platform/settings'], write: ['PUT', '/platform/settings/support.email', {}] },
+  banners: { read: ['GET', '/platform/banners'], write: ['POST', '/platform/banners', {}] },
 };
 const hit = (token, [method, p, body]) => call(method, p, { token, body });
 

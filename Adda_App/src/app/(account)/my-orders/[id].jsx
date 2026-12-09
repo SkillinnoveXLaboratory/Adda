@@ -1,4 +1,4 @@
-import { Image, StyleSheet, View } from 'react-native';
+import { Image, Linking, StyleSheet, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { PayButton, useCheckout } from '../../../components/Checkout';
@@ -156,6 +156,29 @@ function OrderDetail({ o, state }) {
           {paymentText(o)}
         </T>
       </Card>
+
+      {o.delivery?.partner ? (
+        <>
+          <SectionTitle title="Delivery partner" />
+          <Card style={{ gap: 10 }} testID="order-delivery-partner">
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <Ionicons name="bicycle-outline" size={28} color={colors.navy} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <T weight="bold" size={14} numberOfLines={1}>
+                  {o.delivery.partner.name || 'Delivery partner'}
+                </T>
+                <T size={12} color={colors.muted}>
+                  {o.delivery.deliveredAt ? `Delivered ${formatDateTime(o.delivery.deliveredAt)}` : `From ${o.shopName || 'the shop'}`}
+                </T>
+              </View>
+              {o.delivery.partner.phone && !o.delivery.deliveredAt ? <Button small title="Call" icon="call-outline" variant="outline" onPress={() => Linking.openURL(`tel:+91${o.delivery.partner.phone}`).catch(() => {})} accessibilityLabel={`Call ${o.delivery.partner.name || 'the delivery partner'}`} style={{ minHeight: 44 }} /> : null}
+            </View>
+            {!o.delivery.deliveredAt && ['shipped', 'out_for_delivery'].includes(o.status) ? (
+              <Hint icon="key-outline">At the door the delivery partner sends a 6-digit code to your email. Tell it to them only after you receive the order.</Hint>
+            ) : null}
+          </Card>
+        </>
+      ) : null}
 
       {timeline.length ? (
         <>

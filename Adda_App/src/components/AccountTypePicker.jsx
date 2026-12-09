@@ -9,16 +9,20 @@ export const ACCOUNT_TYPES = [
   { value: 'vendor', label: 'Vendor', icon: 'properties', line: 'Business or professional', detail: 'List properties and services, get bookings, boost your posts' },
 ];
 
+/** Delivery partners only sign in (their shop creates the account), so they appear only on the sign-in switch. */
+const SIGN_IN_TYPES = [...ACCOUNT_TYPES, { value: 'delivery', label: 'Delivery' }];
+const SWITCH_ICON = { member: 'people', vendor: 'briefcase', delivery: 'bicycle' };
+
 /** Sign-up choice between a member and a vendor account (two cards), or a compact switch (`compact`) for sign-in. */
-export function AccountTypePicker({ value, onChange, compact = false }) {
+export function AccountTypePicker({ value, onChange, compact = false, withDelivery = false }) {
   if (compact) {
     return (
       <View style={styles.switch} accessibilityRole="radiogroup" accessibilityLabel="Sign in as">
-        {ACCOUNT_TYPES.map((t) => {
+        {(withDelivery ? SIGN_IN_TYPES : ACCOUNT_TYPES).map((t) => {
           const on = t.value === value;
           return (
             <Pressable key={t.value} onPress={() => onChange(t.value)} accessibilityRole="radio" accessibilityState={{ selected: on }} accessibilityLabel={`Sign in as ${t.label}`} style={[styles.switchItem, on && styles.switchOn]} testID={`login-as-${t.value}`}>
-              <Ionicons name={t.value === 'vendor' ? 'briefcase' : 'people'} size={16} color={on ? colors.gold : '#64748b'} />
+              <Ionicons name={SWITCH_ICON[t.value]} size={16} color={on ? colors.gold : '#64748b'} />
               <T weight="bold" size={13} color={on ? colors.white : '#475569'}>
                 {t.label}
               </T>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Image, Linking, StyleSheet, View } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { orderActionLabel, orderPaymentLabel, orderStatusLabel, orderStatusTone } from '../../../components/VendorOrderCard';
 import { AsyncView, Badge, Button, Card, DetailHeader, Field, Hint, KeyValue, LoadingList, Screen, SectionTitle, T } from '../../../components/ui';
@@ -175,6 +175,8 @@ function OrderBody({ o, onChanged }) {
         ) : null}
       </Card>
 
+      {!pickup ? <DeliveryPartner o={o} onChanged={onChanged} /> : null}
+
       <SectionTitle title="Money" />
       <Card style={{ gap: 6 }}>
         <Money label={`Price ${money(o.memberUnitPaise ?? o.vendorUnitPaise)} × ${o.quantity}`} value={money(o.memberTotalPaise ?? o.vendorTotalPaise)} />
@@ -252,6 +254,84 @@ function OrderBody({ o, onChanged }) {
           </View>
         </>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * Delivery partner on this order (skills/delivery-partners): assign / change / remove while it isn't delivered.
+ * The fee is fixed on the order when assigned; the partner completes it with the customer's emailed code.
+ */
+function DeliveryPartner({ o, onChanged }) {
+  const toast = useToast();
+  const [picking, setPicking] = useState(false);
+  const partners = useApi('/vendor/delivery-partners', { enabled: picking });
+  const current = o.delivery?.partner;
+  const active = (partners.data?.items || []).filter((p) => p.status === 'active');
+  const [assign, busy] = useAction(async (partnerId) => {
+    if (!partnerId && !(await confirm({ title: 'Remove the delivery partner?', message: 'They stop seeing this order. You can assign someone else or deliver it yourself.', confirmText: 'Remove', destructive: true }))) return;
+    try {
+      const next = await api(`/vendor/orders/${o._id}/assign`, { method: 'POST', body: { partnerId } });
+      toast.success(partnerId ? `Assigned to ${next.delivery?.partner?.name || 'the partner'}` : 'Delivery partner removed');
+      setPicking(false);
+      onChanged(next);
+    } catch (err) {
+      toast.error(err.message);
+      if (err.status === 409) onChanged(null);
+    }
+  });
+  if (!current && !o.canAssign) return null;
+  return (
+    <>
+      <SectionTitle title="Delivery partner" />
+      <Card style={{ gap: 10 }}>
+        {current ? (
+          <View style={styles.rowTop}>
+            <Ionicons name="bicycle-outline" size={28} color={colors.navy} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <T weight="bold" size={14} numberOfLines={1}>
+                {current.name}
+              </T>
+              <T size={12} color={colors.muted}>
+                {o.delivery?.deliveredAt ? `Delivered ${formatDateTime(o.delivery.deliveredAt)}` : `Assigned ${o.delivery?.assignedAt ? formatDateTime(o.delivery.assignedAt) : ''}`} · fee {money(o.delivery?.feePaise || 0)}
+              </T>
+            </View>
+            {current.phone ? <Button small title="Call" icon="call-outline" variant="outline" onPress={() => Linking.openURL(`tel:+91${current.phone}`).catch(() => toast.error('Calling is not available on this device'))} style={{ minHeight: 44 }} /> : null}
+          </View>
+        ) : (
+          <T size={12.5} color={colors.textSoft}>
+            No one assigned. Deliver it yourself, or assign one of your delivery partners — they finish it with a code the customer gets by email.
+          </T>
+        )}
+        {current && !o.delivery?.deliveredAt && o.canAssign ? (
+          <Hint icon="key-outline">{`${current.name} completes this delivery with the customer’s code. To mark it delivered yourself, remove them first.`}</Hint>
+        ) : null}
+        {o.canAssign && !picking ? (
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <Button title={current ? 'Change' : 'Assign partner'} icon="people-outline" variant={current ? 'outline' : 'primary'} disabled={busy} onPress={() => setPicking(true)} style={{ flex: 1 }} testID="order-assign-open" />
+            {current ? <Button title="Remove" variant="alt" loading={busy} onPress={() => assign(null)} style={{ flex: 1 }} /> : null}
+          </View>
+        ) : null}
+        {picking ? (
+          partners.loading && !partners.data ? (
+            <LoadingList rows={2} card={52} />
+          ) : active.length ? (
+            <View style={{ gap: 8 }} testID="order-assign-list">
+              {active.map((p) => (
+                <Button key={p._id} title={`${p.name} · ${money(p.feePaise)}${p.activeOrders ? ` · ${p.activeOrders} open` : ''}`} variant={String(current?._id) === String(p._id) ? 'primary' : 'outline'} disabled={busy || String(current?._id) === String(p._id)} onPress={() => assign(p._id)} />
+              ))}
+              <Button title="Cancel" variant="alt" disabled={busy} onPress={() => setPicking(false)} />
+            </View>
+          ) : (
+            <View style={{ gap: 8 }}>
+              <T size={12.5} color={colors.muted}>
+                You have no active delivery partners yet.
+              </T>
+              <Button title="Add delivery partners" icon="person-add-outline" variant="outline" onPress={() => router.push('/delivery-partners')} />
+            </View>
+          )
+        ) : null}
+      </Card>
     </>
   );
 }

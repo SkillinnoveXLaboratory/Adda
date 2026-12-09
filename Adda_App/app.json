@@ -54,8 +54,8 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/images/splash-blank.png",
-          "imageWidth": 16,
+          "image": "./assets/images/launch-logo.png",
+          "imageWidth": 220,
           "resizeMode": "contain",
           "backgroundColor": "#ffffff"
         }

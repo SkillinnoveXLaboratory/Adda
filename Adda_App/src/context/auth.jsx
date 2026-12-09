@@ -10,7 +10,10 @@ const AuthContext = createContext(null);
  *  - members (accountType member): an approved membership unlocks the society area;
  *  - vendors (accountType vendor): the vendor area only, never a society;
  *  - gate staff (`role: 'gate'`, POST /auth/gate/login): only the (gate) screens — the server refuses gate sessions
- *    everywhere else (403 GATE_ACCOUNT), so their profile comes from GET /gate/me instead of /me.
+ *    everywhere else (403 GATE_ACCOUNT), so their profile comes from GET /gate/me instead of /me;
+ *  - delivery partners (accountType delivery): only the (delivery) screens (skills/delivery-partners).
+ * Sign-in may answer { otpRequired, challengeId } (skills/email-otp-auth): the caller then shows the code screen and
+ * calls verifyLoginCode.
  */
 export function AuthProvider({ children, onSessionExpired }) {
   const [status, setStatus] = useState('booting');
@@ -94,6 +97,28 @@ export function AuthProvider({ children, onSessionExpired }) {
     [applyProfile],
   );
 
+  /** Stores a gate session (after the password, or after the email code). */
+  const finishGateSignIn = useCallback(
+    async (result) => {
+      await session.save(result);
+      await session.setRole('gate');
+      await applyProfile({ role: 'gate', user: result.user, gate: result.gate, memberships: [] });
+      setStatus('signedIn');
+    },
+    [applyProfile],
+  );
+
+  /** Email code step (sign-in 2nd step): a member / vendor / delivery session, or a gate session for kind 'gate'. */
+  const verifyLoginCode = useCallback(
+    async (challengeId, code, kind) => {
+      const result = await api('/auth/login/verify', { method: 'POST', auth: false, body: { challengeId, code } });
+      if (kind === 'gate') await finishGateSignIn(result);
+      else await finishSignIn(result);
+    },
+    [finishSignIn, finishGateSignIn],
+  );
+  const resendLoginCode = useCallback((challengeId) => api('/auth/login/resend', { method: 'POST', auth: false, body: { challengeId } }), []);
+
   /**
    * Email + password sign-in with the Member / Vendor switch. The server refuses a mismatch with
    * 403 ACCOUNT_TYPE_MISMATCH (no session is created); `err.accountType` then holds the other type.
@@ -102,9 +127,11 @@ export function AuthProvider({ children, onSessionExpired }) {
     async (email, password, accountType) => {
       try {
         const result = await api('/auth/resident/login', { method: 'POST', auth: false, body: { email: email.trim().toLowerCase(), password, deviceName: 'NIVASA app', ...(accountType && { accountType }) } });
+        if (result?.otpRequired) return result;
         await finishSignIn(result);
+        return null;
       } catch (err) {
-        if (err?.code === 'ACCOUNT_TYPE_MISMATCH') err.accountType = accountType === 'vendor' ? 'member' : 'vendor';
+        if (err?.code === 'ACCOUNT_TYPE_MISMATCH') err.accountType = /delivery partner/i.test(err.message) ? 'delivery' : /"Vendor"/.test(err.message) ? 'vendor' : 'member';
         throw err;
       }
     },
@@ -135,13 +162,13 @@ export function AuthProvider({ children, onSessionExpired }) {
   const gateLogin = useCallback(
     async (email, password) => {
       const result = await api('/auth/gate/login', { method: 'POST', auth: false, body: { email: email.trim().toLowerCase(), password, deviceName: 'NIVASA app (gate)' } });
-      await session.save(result);
-      await session.setRole('gate');
-      await applyProfile({ role: 'gate', user: result.user, gate: result.gate, memberships: [] });
-      setStatus('signedIn');
+      if (result?.otpRequired) return result;
+      await finishGateSignIn(result);
+      return null;
     },
-    [applyProfile],
+    [finishGateSignIn],
   );
+
 
   const signOut = useCallback(async () => {
     try {
@@ -159,13 +186,16 @@ export function AuthProvider({ children, onSessionExpired }) {
     const memberships = isGate ? [] : profile?.memberships || [];
     const approved = memberships.filter((m) => m.status === 'approved' && m.society?.status !== 'suspended');
     const isVendor = !isGate && profile?.user?.accountType === 'vendor';
-    const active = isVendor || isGate ? null : approved.find((m) => String(m.society?._id) === session.societyId) || approved[0] || null;
+    const isDelivery = !isGate && profile?.user?.accountType === 'delivery';
+    const active = isVendor || isGate || isDelivery ? null : approved.find((m) => String(m.society?._id) === session.societyId) || approved[0] || null;
     return {
       status,
       bootError,
       retryBoot: boot,
-      role: isGate ? 'gate' : isVendor ? 'vendor' : 'member',
+      role: isGate ? 'gate' : isVendor ? 'vendor' : isDelivery ? 'delivery' : 'member',
       isGate,
+      isDelivery,
+      delivery: isDelivery ? profile?.delivery || null : null,
       gate: isGate ? profile?.gate || null : null,
       user: profile?.user || null,
       memberships,
@@ -178,6 +208,8 @@ export function AuthProvider({ children, onSessionExpired }) {
       signIn,
       register,
       gateLogin,
+      verifyLoginCode,
+      resendLoginCode,
       signOut,
       refreshProfile: loadProfile,
       selectSociety: async (id) => {
@@ -185,7 +217,7 @@ export function AuthProvider({ children, onSessionExpired }) {
         setProfile((p) => ({ ...p }));
       },
     };
-  }, [status, bootError, boot, profile, signIn, register, gateLogin, signOut, loadProfile]);
+  }, [status, bootError, boot, profile, signIn, register, gateLogin, verifyLoginCode, resendLoginCode, signOut, loadProfile]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
