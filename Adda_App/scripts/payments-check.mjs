@@ -401,6 +401,19 @@ try {
   const rwh = await signedWebhook({ type: 'REFUND_STATUS_WEBHOOK', data: { refund: { order_id: o4.body.checkout.orderId, refund_id: r4?.refund_id, refund_status: 'SUCCESS', refund_amount: r4?.refund_amount } } });
   check('REFUND_STATUS_WEBHOOK SUCCESS → refunded', rwh.body?.outcome === 'refund_success' && (await call('GET', `/product-orders/${o4.body.order._id}`, { token: M })).body?.payment?.status === 'refunded', rwh.body);
   gw.refundStatus = 'SUCCESS';
+
+  // member wallet (skills/member-wallet) on an online order: NIVASA pays the ₹50, the vendor split stays ₹840
+  check('approved resident got the ₹50 joining bonus', (await call('GET', '/wallet', { token: R })).body?.balancePaise === 5000);
+  const ow = await call('POST', `/products/${prod.body._id}/orders`, { token: R, body: { ...orderBody, quantity: 1, useWallet: true } });
+  const owg = gw.orders.get(ow.body?.checkout?.orderId);
+  check('online + wallet: Cashfree ₹890 (₹1,000 − ₹100 + ₹40 − ₹50), vendor split ₹840', ow.status === 201 && ow.body.order.walletPaise === 5000 && owg?.order_amount === 890 && owg.order_splits?.[0]?.amount === 840, { s: ow.status, b: ow.body?.order || ow.body, sp: owg?.order_splits });
+  gatewayPays(ow.body?.checkout?.orderId);
+  await call('POST', `/payments/checkout/${ow.body?.checkout?.orderId}/refresh`, { token: R });
+  const owv = await call('GET', `/vendor/orders/${ow.body?.order?._id}`, { token: V });
+  check('…settled: paid ₹890, wallet ₹50, NIVASA net ₹50, vendor ₹840', owv.body?.settlement?.cashPaise === 89000 && owv.body.settlement.walletPaise === 5000 && owv.body.settlement.netToPlatformPaise === 5000 && owv.body.settlement.vendorEarningsPaise === 84000, owv.body?.settlement);
+  const owc = await call('POST', `/product-orders/${ow.body?.order?._id}/cancel`, { token: R, body: {} });
+  const owr = gw.refunds.find((r) => r.orderId === ow.body?.checkout?.orderId);
+  check('…cancel: Cashfree refunds ₹890 (₹840 from the vendor) and the ₹50 goes back to the wallet', owc.status === 200 && owr?.refund_amount === 890 && owr.refund_splits?.[0]?.amount === 840 && (await call('GET', '/wallet', { token: R })).body?.balancePaise === 5000, { owr, s: owc.status });
   const po = await call('GET', `/platform/product-orders?vendorId=${vId}`, { token: T });
   check('platform orders list shows online orders', po.status === 200 && po.body.items.some((x) => x.paymentMethod === 'online'));
 } finally {

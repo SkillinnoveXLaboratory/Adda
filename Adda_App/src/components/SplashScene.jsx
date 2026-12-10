@@ -6,9 +6,10 @@ import { colors } from '../theme';
 
 const BG = require('../../assets/images/splash-bg.jpg'); // 768 × 1376
 const BG_RATIO = 768 / 1376;
-// The NIVASA launch badge (PlayStore/icon/app_launch_logo.jpeg cropped round, transparent corners). It already
-// carries the wordmark and tagline, so nothing is drawn under it.
-const BADGE = require('../../assets/images/launch-logo.png');
+// The NIVASA launch logo (from PlayStore/icon/app_launch_logo.jpeg): gold mark, wordmark, tagline and underline on a
+// transparent background — no circle. It already carries the wordmark and tagline, so nothing is drawn under it.
+const LOGO = require('../../assets/images/launch-logo.png');
+const LOGO_RATIO = 783 / 700; // width / height of launch-logo.png
 /** Exact colour of the photo's top edge, so the area above the photo blends into the sky. */
 export const SKY = colors.sky;
 
@@ -39,19 +40,18 @@ export function SplashBackdrop({ sweep = true }) {
   );
 }
 
-/** The NIVASA launch badge, at the same place on the splash and on Get Started (same image as the native launch screen). */
+/** The NIVASA launch logo, at the same place on the splash and on Get Started. */
 export function SplashBrand() {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const size = Math.min(236, width * 0.6, height * 0.3);
+  const w = Math.min(260, width * 0.66, height * 0.32 * LOGO_RATIO);
   return (
     <View style={[styles.brand, { paddingTop: insets.top + height * 0.07 }]} accessibilityRole="header" accessibilityLabel={`${BRAND}. ${TAGLINE}`}>
-      <Image source={BADGE} style={[styles.badge, { width: size, height: size, borderRadius: size / 2 }]} resizeMode="contain" accessibilityIgnoresInvertColors />
+      <Image source={LOGO} style={{ width: w, height: w / LOGO_RATIO }} resizeMode="contain" accessibilityIgnoresInvertColors />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   brand: { alignItems: 'center' },
-  badge: { shadowColor: '#07162c', shadowOpacity: 0.35, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 10 },
 });

@@ -3,7 +3,7 @@
  * Dry check for skills/email-otp-auth, skills/delivery-partners and skills/app-banners.
  *
  * Needs a SECOND local API with the email code step and the in-memory mail outbox:
- *   PORT=3014 PUBLIC_API_BASE_URL=http://localhost:3014 LOGIN_EMAIL_OTP=true MAIL_TEST_OUTBOX=true \
+ *   PORT=3014 PUBLIC_API_BASE_URL=http://localhost:3014 MAIL_TEST_OUTBOX=true \  (the code step is on by default when email is set up)
  *   (+ the usual local env: dev DB, KYC_ENCRYPTION_KEY, RESIDENT_PASSWORD_LOGIN)
  *   node scripts/otp-delivery-check.mjs http://localhost:3014 [ownerEmail] [ownerPassword]
  * LOCAL only — never production / Atlas.
@@ -138,10 +138,18 @@ try {
   check('no mail is sent for an unknown email', (await mailedCode(`nobody.${RUN}@check.local`)).count === 0);
   const fMail = await mailedCode(mailFor(1));
   check('reset code emailed', /reset code/.test(fMail.subject || '') && /^\d{6}$/.test(fMail.code || ''), fMail);
-  check('weak new password → 400', (await call('POST', '/auth/password/reset-otp', { body: { challengeId: fReal.body?.challengeId, code: fMail.code, password: 'onlyletterslong' } })).status === 400);
-  check('fake challenge (unknown email) → 400 OTP_INVALID', code(await call('POST', '/auth/password/reset-otp', { body: { challengeId: fUnknown.body?.challengeId, code: '123456', password: 'NewPass2026xyz' } })) === 'OTP_INVALID');
-  const reset = await call('POST', '/auth/password/reset-otp', { body: { challengeId: fReal.body?.challengeId, code: fMail.code, password: 'NewPass2026xyz' } });
-  check('right code + strong password → password changed', reset.status === 200 && reset.body?.ok === true, reset.body);
+  const wrongCode = fMail.code === '000000' ? '111111' : '000000';
+  check('step 2: wrong code → OTP_INCORRECT (no new-password step)', code(await call('POST', '/auth/password/verify-otp', { body: { challengeId: fReal.body?.challengeId, code: wrongCode } })) === 'OTP_INCORRECT');
+  check('fake challenge (unknown email) → OTP_INVALID', code(await call('POST', '/auth/password/verify-otp', { body: { challengeId: fUnknown.body?.challengeId, code: '123456' } })) === 'OTP_INVALID');
+  check('step 3 without a verified code (made-up token) → RESET_EXPIRED', code(await call('POST', '/auth/password/reset-otp', { body: { resetToken: 'x'.repeat(43), password: 'NewPass2026xyz' } })) === 'RESET_EXPIRED');
+  const fv = await call('POST', '/auth/password/verify-otp', { body: { challengeId: fReal.body?.challengeId, code: fMail.code } });
+  const resetToken = fv.body?.resetToken;
+  check('step 2: right code → one-time reset token (15 min)', fv.status === 200 && typeof resetToken === 'string' && resetToken.length >= 20 && fv.body.expiresInSeconds === 900, fv.body);
+  check('the same code can’t be verified twice', code(await call('POST', '/auth/password/verify-otp', { body: { challengeId: fReal.body?.challengeId, code: fMail.code } })) === 'OTP_INVALID');
+  check('step 3: weak new password → 400 (token still usable)', (await call('POST', '/auth/password/reset-otp', { body: { resetToken, password: 'onlyletterslong' } })).status === 400);
+  const reset = await call('POST', '/auth/password/reset-otp', { body: { resetToken, password: 'NewPass2026xyz' } });
+  check('step 3: token + strong password → password changed', reset.status === 200 && reset.body?.ok === true, reset.body);
+  check('the reset token works only once', code(await call('POST', '/auth/password/reset-otp', { body: { resetToken, password: 'NewPass2026abc' } })) === 'RESET_EXPIRED');
   check('old sessions are signed out', (await call('GET', '/me', { token: v1.body?.accessToken })).status === 401);
   check('old password refused', (await call('POST', '/auth/resident/login', { body: { email: mailFor(1), password: PASSWORD } })).status === 401);
   await wait(46_000);
@@ -280,6 +288,12 @@ try {
   const gl = await otpLogin(gEmail2, PASSWORD, undefined, '/auth/gate/login');
   check('gate sign-in → 202 code, then a gate session with the society', gl.r1?.status === 202 && gl.r2?.status === 200 && !!gl.r2.body?.gate?.society?._id, gl.r2?.body || gl.r1?.body);
   check('the gate session reaches /gate', (await call('GET', '/gate/me', { token: gl.token })).status === 200);
+  // Older app (build 14) sends code + password together: still accepted.
+  head('Forgot password: older app body');
+  const fOld = await call('POST', '/auth/password/forgot', { body: { email: mailFor(1) } });
+  const fOldMail = await mailedCode(mailFor(1));
+  const oldReset = await call('POST', '/auth/password/reset-otp', { body: { challengeId: fOld.body?.challengeId, code: fOldMail.code, password: 'NewPass2026old' } });
+  check('build 14 body { challengeId, code, password } still resets', fOld.status === 200 && oldReset.status === 200 && oldReset.body?.ok === true, oldReset.body || fOld.body);
 } catch (err) {
   check(`script error: ${err.message}`, false);
 }

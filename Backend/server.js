@@ -84,8 +84,9 @@ const schema = z.object({
   RESEND_FROM_EMAIL: z.string().optional(),
   // Tests only: a fake Resend API base URL. Ignored in production.
   RESEND_API_BASE: z.string().optional(),
-  // App sign-in second step: email a 6-digit code after the password (skills/email-otp-auth). Needs SMTP.
-  LOGIN_EMAIL_OTP: bool(false),
+  // App sign-in second step: email a 6-digit code after the password (skills/email-otp-auth).
+  // Not set → ON whenever email is set up (Resend or SMTP). LOGIN_EMAIL_OTP=false turns it off.
+  LOGIN_EMAIL_OTP: z.string().optional(),
   // Local tests only: keep sent mail in memory (GET /api/v1/dev/outbox). Forbidden in production.
   MAIL_TEST_OUTBOX: bool(false),
 
@@ -126,7 +127,12 @@ if (env.isProd && env.MAIL_TEST_OUTBOX) {
 }
 env.mailFrom = env.RESEND_API_KEY ? env.RESEND_FROM_EMAIL || env.MAIL_FROM : env.MAIL_FROM;
 env.mailProvider = env.RESEND_API_KEY && env.mailFrom ? 'resend' : env.SMTP_HOST && env.MAIL_FROM ? 'smtp' : null;
-if (env.isProd && env.LOGIN_EMAIL_OTP && !env.mailProvider) {
+{
+  const v = String(env.LOGIN_EMAIL_OTP ?? '').trim().toLowerCase();
+  env.loginEmailOtp = v === '' ? !!(env.mailProvider || (env.MAIL_TEST_OUTBOX && !env.isProd)) : ['1', 'true', 'yes'].includes(v);
+}
+if (env.isProd && !env.mailProvider) console.warn('Email is not set up (RESEND_API_KEY + RESEND_FROM_EMAIL): app sign-in runs without the emailed code and forgot password is unavailable.');
+if (env.isProd && env.loginEmailOtp && !env.mailProvider) {
   console.error('LOGIN_EMAIL_OTP=true needs email: RESEND_API_KEY + RESEND_FROM_EMAIL (or SMTP_HOST + MAIL_FROM). Without email nobody could sign in.');
   process.exit(1);
 }
@@ -243,6 +249,10 @@ const userSchema = new Schema$6(
     settings: {
       pushEnabled: { type: Boolean, default: true },
     },
+    // Member wallet (skills/member-wallet): integer paise, changed only with guarded updates + a WalletEntry each time.
+    walletPaise: { type: Number, min: 0, default: 0 },
+    // ₹50 joining bonus: credited once per account, when a society that has the bonus on approves the member.
+    joiningBonus: { creditedAt: Date, society: { type: ObjectId$6, ref: 'Society' }, amountPaise: Number, seenAt: Date },
   },
   { timestamps: true },
 );
@@ -323,10 +333,15 @@ const emailOtpSchema = new Schema$6(
     // login: how the session will be created once the code is right.
     meta: { client: String, deviceName: String, accountType: String },
     ip: String,
+    // reset: after the code is verified, a one-time token (15 min) lets the app set the new password.
+    resetTokenHash: { type: String, select: false },
+    resetTokenExpiresAt: Date,
+    resetTokenUsedAt: Date,
   },
   { timestamps: true },
 );
 emailOtpSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 24 * 3600 });
+emailOtpSchema.index({ resetTokenHash: 1 }, { sparse: true });
 emailOtpSchema.index({ email: 1, purpose: 1, createdAt: -1 });
 const EmailOtp = model$6('EmailOtp', emailOtpSchema);
 
@@ -372,6 +387,31 @@ deliveryPayoutSchema.index({ vendor: 1, status: 1, createdAt: -1 });
 deliveryPayoutSchema.index({ partner: 1, createdAt: -1 });
 deliveryPayoutSchema.index({ partner: 1 }, { unique: true, partialFilterExpression: { status: 'requested' } });
 const DeliveryPayout = model$6('DeliveryPayout', deliveryPayoutSchema);
+
+/** ₹50 joining bonus for new members (skills/member-wallet). */
+const JOINING_BONUS_PAISE = 5000;
+
+/** Member wallet history (append-only). balanceAfterPaise = the wallet right after this entry. */
+const walletEntrySchema = new Schema$6(
+  {
+    user: { type: ObjectId$6, ref: 'User', required: true },
+    direction: { type: String, enum: ['credit', 'debit'], required: true },
+    // joining_bonus: +₹50 on approval · used: spent on an order / booking · lapsed: the rest of the wallet ends when it
+    // is used (the whole wallet is used at once) · refund: order / booking cancelled → everything taken comes back.
+    reason: { type: String, enum: ['joining_bonus', 'used', 'lapsed', 'refund'], required: true },
+    amountPaise: { type: Number, required: true, min: 1, validate: { validator: Number.isInteger, message: 'Whole paise only' } },
+    balanceAfterPaise: { type: Number, required: true, min: 0 },
+    refKind: { type: String, enum: ['order', 'booking'] },
+    ref: { type: ObjectId$6 },
+    society: { type: ObjectId$6, ref: 'Society' },
+    note: { type: String, maxlength: 200 },
+  },
+  { timestamps: true },
+);
+walletEntrySchema.index({ user: 1, createdAt: -1 });
+walletEntrySchema.index({ user: 1 }, { unique: true, partialFilterExpression: { reason: 'joining_bonus' } });
+walletEntrySchema.index({ refKind: 1, ref: 1, reason: 1 }, { unique: true, partialFilterExpression: { reason: { $in: ['used', 'lapsed', 'refund'] } } });
+const WalletEntry = model$6('WalletEntry', walletEntrySchema);
 
 const pushTokenSchema = new Schema$6(
   {
@@ -467,6 +507,8 @@ const societySchema = new Schema$5(
     settings: {
       listingsRequireApproval: { type: Boolean, default: true },
       bookingsRequireApproval: { type: Boolean, default: false },
+      // New members approved here get the ₹50 wallet joining bonus (Master Admin can turn it off per society).
+      joiningBonus: { type: Boolean, default: true },
     },
   },
   { timestamps: true },
@@ -973,6 +1015,10 @@ const serviceBookingSchema = new Schema$3(
     memberPricePaise: Number,
     discountBps: { type: Number, min: 0, max: 10000, default: 0 },
     discountPaise: { type: Number, min: 0, default: 0 },
+    // Member wallet applied (NIVASA pays it, like the discount) and the rest of the wallet that ended with it.
+    walletPaise: { type: Number, min: 0, default: 0 },
+    walletLapsedPaise: { type: Number, min: 0, default: 0 },
+    walletRefundedAt: Date,
     payablePaise: Number,
     status: { type: String, enum: Object.keys(BOOKING_TRANSITIONS), default: 'requested' },
     timeline: [{ status: String, note: String, by: { type: ObjectId$3, ref: 'User' }, at: { type: Date, default: Date.now } }],
@@ -986,8 +1032,11 @@ const serviceBookingSchema = new Schema$3(
       markedBy: { type: ObjectId$3, ref: 'User' },
       note: { type: String, maxlength: 300 },
       // Settlement, fixed when payment is recorded (amountPaise = cash received):
-      // netToPlatform = commission − discount; vendorEarnings = cash − netToPlatform.
+      // netToPlatform = commission − discount − wallet; vendorEarnings = cash − netToPlatform.
+      // platformOwesVendor = what NIVASA still owes the vendor (wallet beyond its own commission) = max(0, −net).
       discountPaise: Number,
+      walletPaise: Number,
+      platformOwesVendorPaise: Number,
       grossPaise: Number,
       commissionBps: Number,
       commissionPaise: Number,
@@ -1184,6 +1233,9 @@ const productOrderSchema = new mongoose.Schema(
     memberTotalPaise: Number,
     discountPaise: { type: Number, default: 0 },
     deliveryChargePaise: { type: Number, default: 0 },
+    walletPaise: { type: Number, min: 0, default: 0 },
+    walletLapsedPaise: { type: Number, min: 0, default: 0 },
+    walletRefundedAt: Date,
     payablePaise: { type: Number, required: true, min: 0 },
     fulfilment: { type: String, enum: ['delivery', 'pickup'], required: true },
     address: { type: String, trim: true, maxlength: 300 },
@@ -1212,9 +1264,11 @@ const productOrderSchema = new mongoose.Schema(
       amountPaise: Number,
       paidAt: Date,
       refundedAt: Date,
-      // Settlement (same formula as service bookings): net = commission − discount; vendorEarnings = amount − net.
+      // Settlement (same formula as service bookings): net = commission − discount − wallet; vendorEarnings = amount − net.
       grossPaise: Number,
       discountPaise: Number,
+      walletPaise: Number,
+      platformOwesVendorPaise: Number,
       commissionBps: Number,
       commissionPaise: Number,
       netToPlatformPaise: Number,
@@ -1575,7 +1629,7 @@ const notificationSchema = new Schema(
     society: { type: ObjectId, ref: 'Society' },
     type: {
       type: String,
-      enum: ['membership', 'announcement', 'complaint', 'bill', 'payment', 'reminder', 'booking', 'service', 'listing', 'community', 'system', 'vendor', 'ad', 'poll', 'visitor', 'order'],
+      enum: ['membership', 'announcement', 'complaint', 'bill', 'payment', 'reminder', 'booking', 'service', 'listing', 'community', 'system', 'vendor', 'ad', 'poll', 'visitor', 'order', 'wallet'],
       required: true,
     },
     title: { type: String, required: true, maxlength: 160 },
@@ -2305,6 +2359,8 @@ async function profilePayload(user) {
     vendor: accountType === 'vendor' ? { businessName: vendor?.businessName || null, shopName: vendor?.shopName || null, kycStatus: vendor?.kycStatus || 'not_submitted', kycNote: vendor?.kycNote || null, submittedAt: vendor?.submittedAt || null, reviewedAt: vendor?.reviewedAt || null, kycAvailable: !!env.kycKey } : null,
     delivery: accountType === 'delivery' ? { vendor: { _id: u.delivery?.vendor || null, shopName: shop?.shopName || shop?.businessName || null }, feePaise: u.delivery?.feePaise ?? 0 } : null,
     needsProfile: !u.name,
+    // Member wallet (skills/member-wallet). bonusToShow: the "you got ₹50" popup, until the member closes it.
+    wallet: accountType === 'member' ? { balancePaise: u.walletPaise || 0, bonusToShow: u.joiningBonus?.creditedAt && !u.joiningBonus.seenAt ? { amountPaise: u.joiningBonus.amountPaise || JOINING_BONUS_PAISE } : null } : null,
     memberships: memberships.map((m) => ({ _id: m._id, status: m.status, residentType: m.residentType, decisionReason: m.decisionReason, society: m.society, building: m.building, flat: m.flat, createdAt: m.createdAt, decidedAt: m.decidedAt })),
     staffRoles: staff.map((s) => ({ _id: s._id, role: s.role, title: s.title, society: s.society ? { ...s.society, logo: undefined, logoUrl: mediaUrl(s.society.logo) } : s.society })),
   };
@@ -2373,7 +2429,7 @@ async function residentLogin(req, res) {
   const user = await residentPasswordLogin({ email: mail, phone }, password);
   await assertAppAccount(user, { accountType, by: mail ? 'email' : 'mobile number' });
   // Email code after the password (skills/email-otp-auth). Old app builds (mobile sign-in) can't show the code step.
-  if (env.LOGIN_EMAIL_OTP && !mail) throw new AppError(426, 'UPDATE_REQUIRED', 'Update the NIVASA app to sign in — sign-in now uses your email and a code.');
+  if (env.loginEmailOtp && !mail) throw new AppError(426, 'UPDATE_REQUIRED', 'Update the NIVASA app to sign in — sign-in now uses your email and a code.');
   const otp = await maybeLoginOtp(req, user, 'mobile', deviceName);
   if (otp) return res.status(202).json(otp);
   const tokens = await createSession(user, 'mobile', { ...meta(req), deviceName });
@@ -5424,9 +5480,9 @@ const kycSubmit = z
   .strict();
 const kycDecision = z.object({ decision: z.enum(['approved', 'rejected']), note: optText(500) }).refine((v) => v.decision !== 'rejected' || !!v.note, { message: 'Tell the vendor why the KYC was rejected', path: ['note'] });
 const BOOKING_MAX_DAYS_AHEAD = 90;
-const serviceBookingCreate = z.object({ preferredDate: date, preferredTime: hhmm.optional(), address: text(300, 5), note: optText(500), applyDiscount: z.boolean().optional() }).strict();
+const serviceBookingCreate = z.object({ preferredDate: date, preferredTime: hhmm.optional(), address: text(300, 5), note: optText(500), applyDiscount: z.boolean().optional(), useWallet: z.boolean().optional() }).strict();
 const bookingNote = z.object({ note: optText(300) });
-const bookingMarkPaid = z.object({ amountPaise: positivePaise.refine((v) => v <= OFFER_MAX_PAISE, 'Amount is too high'), note: optText(300) }).strict();
+const bookingMarkPaid = z.object({ amountPaise: paise.refine((v) => v <= OFFER_MAX_PAISE, 'Amount is too high'), note: optText(300) }).strict();
 const adCreate = z.object({ kind: z.enum(AD_KINDS), listingId: objectId, city: text(80, 2), area: optText(120), days: z.number().int().min(1).max(30) }).strict();
 const adDecision = z.object({ decision: z.enum(['approved', 'rejected']), note: optText(500) }).refine((v) => v.decision !== 'rejected' || !!v.note, { message: 'Tell the vendor why the ad was rejected', path: ['note'] });
 const AD_FILTERS = ['pending', 'active', 'expired', 'rejected', 'cancelled', 'all'];
@@ -5597,8 +5653,13 @@ const bookingPopulate = [{ path: 'offer', select: 'title city category photos co
 const settlementOf = (pay) => {
   const cash = pay?.amountPaise ?? 0;
   const net = pay?.netToPlatformPaise ?? 0;
-  return { cashPaise: cash, grossPaise: pay?.grossPaise ?? cash, commissionPaise: pay?.commissionPaise ?? 0, discountPaise: pay?.discountPaise ?? 0, netToPlatformPaise: net, vendorEarningsPaise: pay?.vendorEarningsPaise ?? cash - net };
+  return { cashPaise: cash, grossPaise: pay?.grossPaise ?? cash, commissionPaise: pay?.commissionPaise ?? 0, discountPaise: pay?.discountPaise ?? 0, walletPaise: pay?.walletPaise ?? 0, netToPlatformPaise: net, vendorEarningsPaise: pay?.vendorEarningsPaise ?? cash - net, platformOwesVendorPaise: pay?.platformOwesVendorPaise ?? 0 };
 };
+/** One settlement formula for every payment: NIVASA pays the discount and the member's wallet out of its commission. */
+function settle({ amountPaise, commissionPaise = 0, discountPaise = 0, walletPaise = 0, commissionBps = 0 }) {
+  const netToPlatformPaise = commissionPaise - discountPaise - walletPaise;
+  return { amountPaise, grossPaise: amountPaise + discountPaise + walletPaise, discountPaise, walletPaise, commissionBps, commissionPaise, netToPlatformPaise, vendorEarningsPaise: amountPaise - netToPlatformPaise, platformOwesVendorPaise: Math.max(0, -netToPlatformPaise) };
+}
 
 function presentBooking(b, viewerId) {
   const asVendor = String(b.vendor?._id || b.vendor) === String(viewerId);
@@ -5607,6 +5668,7 @@ function presentBooking(b, viewerId) {
   const v2 = b.pricingVersion === 2;
   const memberPrice = v2 ? (b.memberPricePaise ?? null) : (b.pricePaise ?? null);
   const discount = b.discountPaise || 0;
+  const wallet = b.walletPaise || 0;
   return {
     _id: b._id,
     status: b.status,
@@ -5624,14 +5686,15 @@ function presentBooking(b, viewerId) {
       listPricePaise: memberPrice,
       discountApplied: discount > 0,
       discountPaise: discount,
-      payablePaise: memberPrice != null ? Math.max(0, memberPrice - discount) : null,
+      walletPaise: wallet,
+      payablePaise: memberPrice != null ? Math.max(0, memberPrice - discount - wallet) : null,
       ...(asVendor && {
         vendorPricePaise: v2 ? (b.vendorPricePaise ?? null) : (b.pricePaise ?? null),
         commissionPercent: (b.commissionBps || 0) / 100,
         commissionPaise: v2 ? (b.commissionPaise ?? null) : null,
         memberDiscountPercent: (b.discountBps || 0) / 100,
-        // What the vendor keeps when the member pays: payable − (commission − discount).
-        vendorEarningsPaise: memberPrice != null && v2 ? Math.max(0, memberPrice - discount) - ((b.commissionPaise || 0) - discount) : null,
+        // What the vendor earns: member price − commission (NIVASA pays the discount and the member's wallet).
+        vendorEarningsPaise: memberPrice != null && v2 ? memberPrice - (b.commissionPaise || 0) : null,
       }),
     },
     payment: {
@@ -5666,7 +5729,7 @@ async function bookService(req, res) {
   if (!offer) throw notFound('Service');
   if (offer.visibility === 'society' && String(await approvedSocietyOf(req.user._id)) !== String(offer.society)) throw notFound('Service');
   if (String(offer.provider) === String(req.user._id)) throw badRequest('You cannot book your own service');
-  const { applyDiscount, ...b } = req.valid.body;
+  const { applyDiscount, useWallet, ...b } = req.valid.body;
   if (b.preferredDate < indiaToday()) throw badRequest('Choose today or a later date');
   if (b.preferredDate > indiaToday(BOOKING_MAX_DAYS_AHEAD)) throw badRequest(`Bookings can be made up to ${BOOKING_MAX_DAYS_AHEAD} days ahead`);
   if (await ServiceBooking.exists({ offer: offer._id, customer: req.user._id, status: { $in: ['requested', 'accepted'] } })) {
@@ -5677,7 +5740,11 @@ async function bookService(req, res) {
   const p = offerPricing(offer.pricePaise, offer.priceType, rates);
   if (applyDiscount && !(p.discountPaise > 0)) throw conflict('There is no discount on this service.', 'NO_DISCOUNT');
   const discountPaise = applyDiscount ? p.discountPaise : 0;
-  const booking = await ServiceBooking.create({
+  if (useWallet && p.memberPricePaise == null) throw conflict('The wallet can be used only on services with a fixed price.', 'WALLET_NOT_ALLOWED');
+  const w = useWallet ? await takeWallet(req.user, p.memberPricePaise - discountPaise) : NO_WALLET;
+  let booking;
+  try {
+  booking = await ServiceBooking.create({
     pricingVersion: 2,
     vendorPricePaise: p.vendorPricePaise ?? undefined,
     commissionBps: p.commissionBps,
@@ -5685,7 +5752,9 @@ async function bookService(req, res) {
     memberPricePaise: p.memberPricePaise ?? undefined,
     discountBps: applyDiscount ? p.discountBps : 0,
     discountPaise,
-    payablePaise: p.memberPricePaise != null ? p.memberPricePaise - discountPaise : undefined,
+    walletPaise: w.usedPaise,
+    walletLapsedPaise: w.lapsedPaise,
+    payablePaise: p.memberPricePaise != null ? p.memberPricePaise - discountPaise - w.usedPaise : undefined,
     offer: offer._id,
     vendor: offer.provider,
     customer: req.user._id,
@@ -5697,6 +5766,11 @@ async function bookService(req, res) {
     customerPhone: req.user.phone,
     timeline: [{ status: 'requested', by: req.user._id }],
   });
+  } catch (err) {
+    await giveWalletBack(req.user._id, w);
+    throw err;
+  }
+  await recordWalletUse(req.user._id, 'booking', booking._id, w, offer.title);
   notifyUsers([offer.provider], { type: 'booking', title: 'New booking request', body: `${req.user.name || 'A customer'} booked "${offer.title}" for ${b.preferredDate}.`, route: 'VendorBookings', id: String(booking._id) }).catch(() => {});
   const full = await ServiceBooking.findById(booking._id).populate(bookingPopulate).lean();
   res.status(201).json(presentBooking(full, req.user._id));
@@ -5724,6 +5798,7 @@ async function cancelMyServiceBooking(req, res) {
     throw notFound('Booking');
   }
   notifyUsers([b.vendor], { type: 'booking', title: 'Booking cancelled', body: `${b.customerName || 'The customer'} cancelled "${b.offerTitle}".`, route: 'VendorBookings', id: String(b._id) }).catch(() => {});
+  if (await refundWallet('booking', b._id)) b.walletRefundedAt = new Date();
   if (b.payment?.status === 'paid' && b.payment.method === 'online') {
     await refundServiceBooking(b._id, 'Cancelled by customer');
     return res.json(presentBooking(await ServiceBooking.findById(b._id).populate(bookingPopulate).lean(), req.user._id));
@@ -5765,6 +5840,7 @@ async function vendorBookingAction(req, res) {
     throw conflict(`This booking is ${cur.status} and cannot be ${to}.`, 'INVALID_TRANSITION');
   }
   notifyUsers([b.customer], { type: 'booking', title: `Booking ${to}`, body: `${req.user.name || 'The vendor'} ${BOOKING_MESSAGES[to]} for "${b.offerTitle}".${note ? ` ${note}` : ''}`, route: 'MyServiceBookings', id: String(b._id) }).catch(() => {});
+  if (['cancelled', 'declined'].includes(to)) await refundWallet('booking', b._id);
   if (['cancelled', 'declined'].includes(to) && b.payment?.status === 'paid' && b.payment.method === 'online') {
     await refundServiceBooking(b._id, `Booking ${to} by the vendor`);
     return res.json(presentBooking(await ServiceBooking.findById(b._id).populate(bookingPopulate).lean(), req.user._id));
@@ -5776,9 +5852,12 @@ async function vendorBookingAction(req, res) {
 async function markBookingPaid(req, res) {
   const { amountPaise, note } = req.valid.body;
   const now = new Date();
-  const snap = await ServiceBooking.findOne({ _id: req.valid.params.id, vendor: req.user._id }).select('pricingVersion memberPricePaise commissionPaise discountPaise commissionBps').lean();
+  const snap = await ServiceBooking.findOne({ _id: req.valid.params.id, vendor: req.user._id }).select('pricingVersion memberPricePaise commissionPaise discountPaise walletPaise payablePaise commissionBps').lean();
   if (!snap) throw notFound('Booking');
+  // ₹0 is only right when the member's wallet covered the whole price.
+  if (amountPaise === 0 && !(snap.pricingVersion === 2 && snap.payablePaise === 0)) throw badRequest('Enter the amount you received.');
   const commissionBps = snap.commissionBps || 0;
+  let walletPaise = 0;
   let discountPaise;
   let commissionPaise;
   let grossPaise;
@@ -5793,18 +5872,18 @@ async function markBookingPaid(req, res) {
     grossPaise = amountPaise;
     commissionPaise = Math.round((amountPaise * commissionBps) / 10_000);
   } else {
-    // Listed price: commission and discount were fixed when the member booked.
+    // Listed price: commission, discount and wallet were fixed when the member booked.
     discountPaise = snap.discountPaise || 0;
-    grossPaise = amountPaise + discountPaise;
+    walletPaise = snap.walletPaise || 0;
+    grossPaise = amountPaise + discountPaise + walletPaise;
     commissionPaise = snap.commissionPaise || 0;
   }
-  const netToPlatformPaise = commissionPaise - discountPaise;
-  const vendorEarningsPaise = amountPaise - netToPlatformPaise;
+  const { netToPlatformPaise, vendorEarningsPaise, platformOwesVendorPaise } = settle({ amountPaise, commissionPaise, discountPaise, walletPaise });
   const share = await subAdminShareFor(req.user._id, netToPlatformPaise);
   const b = await ServiceBooking.findOneAndUpdate(
     { _id: req.valid.params.id, vendor: req.user._id, status: 'completed', 'payment.status': { $ne: 'paid' } },
     {
-      $set: { payment: { status: 'paid', method: 'cash', amountPaise, paidAt: now, markedBy: req.user._id, note, discountPaise, grossPaise, commissionBps, commissionPaise, netToPlatformPaise, vendorEarningsPaise, ...share } },
+      $set: { payment: { status: 'paid', method: 'cash', amountPaise, paidAt: now, markedBy: req.user._id, note, discountPaise, walletPaise, grossPaise, commissionBps, commissionPaise, netToPlatformPaise, vendorEarningsPaise, platformOwesVendorPaise, ...share } },
       $push: { timeline: { status: 'paid', note: `Paid in cash: ₹${(amountPaise / 100).toFixed(2)}`, by: req.user._id, at: now } },
     },
     { returnDocument: 'after' },
@@ -5815,7 +5894,7 @@ async function markBookingPaid(req, res) {
     if (cur.payment?.status === 'paid') throw conflict('This booking is already marked as paid.', 'ALREADY_PAID');
     throw conflict('Mark the job as done before recording payment.', 'INVALID_TRANSITION');
   }
-  await audit(req, { action: 'vendor.booking_paid_cash', targetType: 'ServiceBooking', targetId: b._id, summary: `₹${(amountPaise / 100).toFixed(2)} cash for "${b.offerTitle}" · commission ₹${(commissionPaise / 100).toFixed(2)} · member discount ₹${(discountPaise / 100).toFixed(2)} · vendor ₹${(vendorEarningsPaise / 100).toFixed(2)}` });
+  await audit(req, { action: 'vendor.booking_paid_cash', targetType: 'ServiceBooking', targetId: b._id, summary: `₹${(amountPaise / 100).toFixed(2)} cash for "${b.offerTitle}" · commission ₹${(commissionPaise / 100).toFixed(2)} · member discount ₹${(discountPaise / 100).toFixed(2)}${walletPaise ? ` · member wallet ₹${(walletPaise / 100).toFixed(2)}` : ''} · vendor ₹${(vendorEarningsPaise / 100).toFixed(2)}` });
   notifyUsers([b.customer], { type: 'payment', title: 'Payment recorded', body: `${req.user.name || 'The vendor'} recorded ₹${(amountPaise / 100).toFixed(2)} received in cash for "${b.offerTitle}".`, route: 'MyServiceBookings', id: String(b._id) }).catch(() => {});
   res.json(presentBooking(b.toObject(), req.user._id));
 }
@@ -5825,7 +5904,7 @@ async function markBookingPaid(req, res) {
 const NET_EXPR = { $ifNull: ['$payment.netToPlatformPaise', { $subtract: [{ $ifNull: ['$payment.commissionPaise', 0] }, { $ifNull: ['$payment.discountPaise', 0] }] }] };
 const VENDOR_EARNINGS_EXPR = { $ifNull: ['$payment.vendorEarningsPaise', { $subtract: ['$payment.amountPaise', NET_EXPR] }] };
 /** $group stage summing recorded payments: cash received, member discounts, commission, net to NIVASA, vendor earnings. */
-const SETTLEMENT_GROUP = { _id: null, n: { $sum: 1 }, cash: { $sum: '$payment.amountPaise' }, discount: { $sum: { $ifNull: ['$payment.discountPaise', 0] } }, commission: { $sum: { $ifNull: ['$payment.commissionPaise', 0] } }, net: { $sum: NET_EXPR }, vendor: { $sum: VENDOR_EARNINGS_EXPR } };
+const SETTLEMENT_GROUP = { _id: null, n: { $sum: 1 }, cash: { $sum: '$payment.amountPaise' }, discount: { $sum: { $ifNull: ['$payment.discountPaise', 0] } }, wallet: { $sum: { $ifNull: ['$payment.walletPaise', 0] } }, owes: { $sum: { $ifNull: ['$payment.platformOwesVendorPaise', 0] } }, commission: { $sum: { $ifNull: ['$payment.commissionPaise', 0] } }, net: { $sum: NET_EXPR }, vendor: { $sum: VENDOR_EARNINGS_EXPR } };
 /**
  * Earnings from PAID service bookings (fixed at "mark paid"): cash collected, NIVASA commission, member discounts
  * given back (out of the commission), NIVASA's net (commission − discounts) and the vendor's earnings (cash − net).
@@ -5837,6 +5916,8 @@ const EARNINGS_GROUP = {
   cash: { $sum: '$payment.amountPaise' },
   commission: { $sum: { $ifNull: ['$payment.commissionPaise', 0] } },
   discount: { $sum: { $ifNull: ['$payment.discountPaise', 0] } },
+  wallet: { $sum: { $ifNull: ['$payment.walletPaise', 0] } },
+  owes: { $sum: { $ifNull: ['$payment.platformOwesVendorPaise', 0] } },
   net: { $sum: NET_EXPR },
   vendor: { $sum: VENDOR_EARNINGS_EXPR },
 };
@@ -5846,6 +5927,9 @@ const presentEarnings = (g) => ({
   cashCollectedPaise: g?.cash || 0,
   commissionPaise: g?.commission || 0,
   memberDiscountsPaise: g?.discount || 0,
+  // Member wallets used (NIVASA pays them) and what NIVASA still owes vendors because of them.
+  memberWalletPaise: g?.wallet || 0,
+  platformOwesVendorsPaise: g?.owes || 0,
   vendorEarningsPaise: g?.vendor || 0,
   platformNetPaise: g?.net || 0,
 });
@@ -5920,8 +6004,8 @@ function mergeEarningGroups(rows) {
   const map = new Map();
   for (const r of rows) {
     const k = String(r._id);
-    const cur = map.get(k) || { _id: r._id, n: 0, gross: 0, cash: 0, commission: 0, discount: 0, net: 0, vendor: 0 };
-    for (const f of ['n', 'gross', 'cash', 'commission', 'discount', 'net', 'vendor']) cur[f] += r[f] || 0;
+    const cur = map.get(k) || { _id: r._id, n: 0, gross: 0, cash: 0, commission: 0, discount: 0, wallet: 0, owes: 0, net: 0, vendor: 0 };
+    for (const f of ['n', 'gross', 'cash', 'commission', 'discount', 'wallet', 'owes', 'net', 'vendor']) cur[f] += r[f] || 0;
     map.set(k, cur);
   }
   return [...map.values()];
@@ -5936,7 +6020,7 @@ async function platformEarnings(req, res) {
   res.json(await earningsReport(req, base, { withVendors: true }));
 }
 
-const presentSettlement = (g) => ({ paidBookings: g?.n || 0, cashCollectedPaise: g?.cash || 0, memberDiscountsPaise: g?.discount || 0, commissionPaise: g?.commission || 0, netToPlatformPaise: g?.net || 0, vendorEarningsPaise: g?.vendor || 0 });
+const presentSettlement = (g) => ({ paidBookings: g?.n || 0, cashCollectedPaise: g?.cash || 0, memberDiscountsPaise: g?.discount || 0, memberWalletPaise: g?.wallet || 0, platformOwesVendorPaise: g?.owes || 0, commissionPaise: g?.commission || 0, netToPlatformPaise: g?.net || 0, vendorEarningsPaise: g?.vendor || 0 });
 
 /** Service bookings with their pricing snapshot and settlement (cash, commission, member discount, net, vendor), plus totals. */
 async function listServiceBookingsPlatform(req, res) {
@@ -7143,11 +7227,11 @@ async function refundServiceBooking(bookingId, note, { force = false } = {}) {
 }
 
 function serviceOnlineSettlement(b, amountPaise) {
-  const discountPaise = b.discountPaise || 0;
-  const commissionPaise = b.commissionPaise || 0;
-  const netToPlatformPaise = commissionPaise - discountPaise;
-  return { discountPaise, grossPaise: amountPaise + discountPaise, commissionBps: b.commissionBps || 0, commissionPaise, netToPlatformPaise, vendorEarningsPaise: amountPaise - netToPlatformPaise };
+  const { amountPaise: _paid, ...rest } = settle({ amountPaise, commissionPaise: b.commissionPaise || 0, discountPaise: b.discountPaise || 0, walletPaise: b.walletPaise || 0, commissionBps: b.commissionBps || 0 });
+  return rest;
 }
+/** Cashfree can't send a vendor more than the member pays: the rest (member wallet) is owed by NIVASA (platformOwesVendor). */
+const vendorSplitAmount = (st, paidPaise) => Math.min(st.vendorEarningsPaise, paidPaise);
 
 async function orderPaidOnline(go, info) {
   const cur = await ProductOrder.findById(go.ref).lean();
@@ -7364,7 +7448,7 @@ async function payServiceBooking(req, res) {
   if (b.pricingVersion !== 2 || !(b.payablePaise >= 100)) throw conflict('This service has no fixed price — pay the vendor directly.', 'NO_FIXED_PRICE');
   assertGatewayReady();
   const s = serviceOnlineSettlement(b, b.payablePaise);
-  const splits = await vendorSplit(b.vendor, s.vendorEarningsPaise);
+  const splits = await vendorSplit(b.vendor, vendorSplitAmount(s, b.payablePaise));
   const go = await startGatewayCheckout({ kind: 'booking', ref: b._id, user: req.user, amountPaise: b.payablePaise, splits, note: b.offerTitle });
   res.status(201).json(presentCheckout(go));
 }
@@ -7572,10 +7656,7 @@ async function vendorRefreshPayout(req, res) {
 
 
 function orderSettlement(o, amountPaise) {
-  const discountPaise = o.discountPaise || 0;
-  const commissionPaise = o.commissionPaise || 0;
-  const netToPlatformPaise = commissionPaise - discountPaise;
-  return { amountPaise, grossPaise: amountPaise + discountPaise, discountPaise, commissionBps: o.commissionBps || 0, commissionPaise, netToPlatformPaise, vendorEarningsPaise: amountPaise - netToPlatformPaise };
+  return settle({ amountPaise, commissionPaise: o.commissionPaise || 0, discountPaise: o.discountPaise || 0, walletPaise: o.walletPaise || 0, commissionBps: o.commissionBps || 0 });
 }
 
 const productPopulate = [{ path: 'photos' }, { path: 'category', select: 'name icon' }];
@@ -7661,6 +7742,7 @@ const orderCreate = z
     address: optText(300),
     note: optText(300),
     applyDiscount: z.boolean().optional(),
+    useWallet: z.boolean().optional(),
     paymentMethod: z.enum(['cod', 'online']),
   })
   .strict()
@@ -7824,6 +7906,7 @@ function presentOrder(o, as) {
     memberUnitPaise: o.memberUnitPaise,
     memberTotalPaise: o.memberTotalPaise,
     discountPaise: o.discountPaise || 0,
+    walletPaise: o.walletPaise || 0,
     deliveryChargePaise: o.deliveryChargePaise || 0,
     payablePaise: o.payablePaise,
     payment: { status: o.payment?.status || 'unpaid', method: o.payment?.method || null, amountPaise: o.payment?.amountPaise ?? null, paidAt: o.payment?.paidAt || null, refundedAt: o.payment?.refundedAt || null },
@@ -7842,8 +7925,8 @@ function presentOrder(o, as) {
     vendorTotalPaise: o.vendorTotalPaise,
     commissionPercent: (o.commissionBps || 0) / 100,
     commissionPaise: o.commissionPaise,
-    // payable − (commission − discount): the vendor's share whatever the pricing model of the order.
-    yourEarningsPaise: o.payablePaise - ((o.commissionPaise || 0) - (o.discountPaise || 0)),
+    // payable − (commission − discount − wallet): the vendor's share whatever the pricing model of the order.
+    yourEarningsPaise: o.payablePaise - ((o.commissionPaise || 0) - (o.discountPaise || 0) - (o.walletPaise || 0)),
     settlement,
     delivery: deliveryOf(o, true),
     nextStatuses: as === 'vendor' ? nextOrderStatuses(o).filter((st) => !(st === 'delivered' && o.delivery?.partner)) : [],
@@ -7884,10 +7967,19 @@ async function placeProductOrder(req, res) {
     deliveryChargePaise,
   };
   snap.payablePaise = snap.memberTotalPaise - snap.discountPaise + deliveryChargePaise;
+  // Member wallet: worked out first (nothing taken yet), so a payment that can't happen fails before any change.
+  let paymentMethod = b.paymentMethod;
+  if (b.useWallet) {
+    const bal = (await User.findById(req.user._id).select('walletPaise').lean())?.walletPaise || 0;
+    if (!(bal > 0)) throw conflict('Your wallet is empty.', 'WALLET_EMPTY');
+    const after = snap.payablePaise - Math.min(bal, snap.payablePaise);
+    if (after === 0) paymentMethod = 'cod'; // fully paid by the wallet: nothing to pay online or on delivery
+    else if (paymentMethod === 'online' && after < 100) throw badRequest('After the wallet less than ₹1 is left to pay — choose pay on delivery.');
+  }
   let splits = [];
-  if (b.paymentMethod === 'online') {
+  if (paymentMethod === 'online') {
     assertGatewayReady();
-    splits = await vendorSplit(product.vendor, orderSettlement(snap, snap.payablePaise).vendorEarningsPaise);
+    await vendorSplit(product.vendor, 1); // seller can take online payments (amount set below, after the wallet)
   }
   // Reserve stock atomically.
   const reserved = await Product.findOneAndUpdate({ _id: product._id, stock: { $gte: qty }, status: 'active', moderationStatus: 'approved' }, { $inc: { stock: -qty } });
@@ -7895,11 +7987,21 @@ async function placeProductOrder(req, res) {
     const cur = await Product.findById(product._id).select('stock').lean();
     throw conflict(cur?.stock > 0 ? `Only ${cur.stock} left in stock.` : 'This product is out of stock.', 'OUT_OF_STOCK');
   }
+  let w = NO_WALLET;
   let order;
   try {
+    if (b.useWallet) {
+      w = await takeWallet(req.user, snap.payablePaise);
+      snap.walletPaise = w.usedPaise;
+      snap.walletLapsedPaise = w.lapsedPaise;
+      snap.payablePaise -= w.usedPaise;
+      if (snap.payablePaise === 0) paymentMethod = 'cod';
+      else if (paymentMethod === 'online' && snap.payablePaise < 100) throw badRequest('After the wallet less than ₹1 is left to pay — choose pay on delivery.');
+    }
+    if (paymentMethod === 'online') splits = await vendorSplit(product.vendor, vendorSplitAmount(orderSettlement(snap, snap.payablePaise), snap.payablePaise));
     const seq = await nextSequence('product-order');
     const now = new Date();
-    const status = b.paymentMethod === 'online' ? 'awaiting_payment' : 'placed';
+    const status = paymentMethod === 'online' ? 'awaiting_payment' : 'placed';
     order = await ProductOrder.create({
       orderNumber: `NV${String(seq).padStart(7, '0')}`,
       product: product._id,
@@ -7917,16 +8019,18 @@ async function placeProductOrder(req, res) {
       note: b.note,
       shopName: profile?.shopName || profile?.businessName,
       pickupAddress: profile?.address || profile?.locationLabel,
-      paymentMethod: b.paymentMethod,
+      paymentMethod,
       status,
-      timeline: [{ status, note: status === 'placed' ? 'Pay on delivery' : 'Waiting for online payment', by: req.user._id, at: now }],
+      timeline: [{ status, note: status !== 'placed' ? 'Waiting for online payment' : snap.payablePaise === 0 ? 'Paid with wallet' : 'Pay on delivery', by: req.user._id, at: now }],
     });
   } catch (err) {
     await Product.updateOne({ _id: product._id }, { $inc: { stock: qty } });
+    await giveWalletBack(req.user._id, w);
     throw err;
   }
+  await recordWalletUse(req.user._id, 'order', order._id, w, `Order ${order.orderNumber}`);
   let checkout = null;
-  if (b.paymentMethod === 'online') {
+  if (paymentMethod === 'online') {
     try {
       const go = await startGatewayCheckout({ kind: 'order', ref: order._id, user: req.user, amountPaise: order.payablePaise, splits, note: `Order ${order.orderNumber}` });
       await ProductOrder.updateOne({ _id: order._id }, { 'payment.providerOrderId': go.orderId });
@@ -7951,6 +8055,7 @@ async function cancelOrderInternal(orderId, by, reason, extraFilter = {}) {
     { returnDocument: 'after' },
   );
   if (!o) return null;
+  await refundWallet('order', o._id);
   const r = await ProductOrder.updateOne({ _id: o._id, stockRestored: { $ne: true } }, { stockRestored: true });
   if (r.modifiedCount) await Product.updateOne({ _id: o.product }, { $inc: { stock: o.quantity } });
   if (o.payment?.status === 'paid' && o.payment.method === 'online') {
@@ -8007,7 +8112,7 @@ async function payProductOrder(req, res) {
   const o = await ProductOrder.findOne({ _id: req.valid.params.id, customer: req.user._id }).lean();
   if (!o) throw notFound('Order');
   if (o.paymentMethod !== 'online' || o.status !== 'awaiting_payment' || o.payment?.status !== 'unpaid') throw conflict('This order does not need an online payment.', 'INVALID_TRANSITION');
-  const splits = await vendorSplit(o.vendor, orderSettlement(o, o.payablePaise).vendorEarningsPaise);
+  const splits = await vendorSplit(o.vendor, vendorSplitAmount(orderSettlement(o, o.payablePaise), o.payablePaise));
   const go = await startGatewayCheckout({ kind: 'order', ref: o._id, user: req.user, amountPaise: o.payablePaise, splits, note: `Order ${o.orderNumber}` });
   await ProductOrder.updateOne({ _id: o._id, 'payment.status': 'unpaid' }, { 'payment.providerOrderId': go.orderId });
   res.status(201).json(presentCheckout(go));
@@ -8334,6 +8439,7 @@ const decideMembership = (action) => async (req, res) => {
   if (action === 'approve' && previous === 'pending') {
     await PropertyOccupancy.create({ society: sid$1(req), flat: m.flat._id, user: m.user, membership: m._id, kind: m.residentType });
     await Flat.updateOne({ _id: m.flat._id, occupancy: 'vacant' }, { occupancy: m.residentType === 'tenant' ? 'rented' : 'owner_occupied' });
+    await creditJoiningBonus(m.user, sid$1(req)).catch((err) => logger.error({ err: err.message, user: String(m.user) }, 'Joining bonus failed'));
   }
   if (action === 'remove') await PropertyOccupancy.updateMany({ membership: m._id, active: true }, { active: false, endDate: new Date() });
   await audit(req, { action: `membership.${action}`, targetType: 'SocietyMembership', targetId: m._id, summary: `${m.building?.name} ${m.flat?.number}: ${previous} → ${m.status}${reason ? ` (${reason})` : ''}` });
@@ -10189,9 +10295,9 @@ async function consumeEmailOtp(challengeId, code, filter) {
   return c;
 }
 
-/** Sign-in second step when LOGIN_EMAIL_OTP is on: no session yet, a code goes to the account email. */
+/** Sign-in second step when the email code is on (env.loginEmailOtp): no session yet, a code goes to the account email. */
 async function maybeLoginOtp(req, user, client, deviceName) {
-  if (!env.LOGIN_EMAIL_OTP) return null;
+  if (!env.loginEmailOtp) return null;
   if (!user.email) throw forbidden('Your account has no email address, so a sign-in code can’t be sent. Ask your society office or NIVASA to add your email.', 'EMAIL_REQUIRED');
   // Tapping "Login" again right after a code was sent (e.g. back from the code screen): reuse that code, no new mail.
   const pending = await EmailOtp.findOne({ purpose: 'login', email: user.email, consumedAt: null, expiresAt: { $gt: new Date() }, resendAvailableAt: { $gt: new Date() } }).sort({ createdAt: -1 }).lean();
@@ -10224,7 +10330,14 @@ async function resendLoginOtp(req, res) {
 
 // ---------- forgot password (app accounts) ----------
 const forgotBody = z.object({ email }).strict();
-const resetOtpBody = z.object({ challengeId: objectId, code: otpCode, password: z.string().min(10, 'Password must be at least 10 characters').max(200) }).strict();
+const newPasswordField = z.string().min(10, 'Password must be at least 10 characters').max(200);
+const resetVerifyBody = z.object({ challengeId: objectId, code: otpCode }).strict();
+// New app: { resetToken, password } after /auth/password/verify-otp. Older build 14: { challengeId, code, password }.
+const resetOtpBody = z.union([
+  z.object({ resetToken: z.string().min(20).max(200), password: newPasswordField }).strict(),
+  z.object({ challengeId: objectId, code: otpCode, password: newPasswordField }).strict(),
+]);
+const RESET_TOKEN_TTL_MS = 15 * 60_000;
 
 /** Same answer whether or not the email has an account, so emails can't be discovered here. */
 async function forgotPassword(req, res) {
@@ -10235,10 +10348,28 @@ async function forgotPassword(req, res) {
   res.json({ challengeId: new mongoose.Types.ObjectId(), email: maskEmail(mail), expiresInSeconds: EMAIL_OTP_TTL_MS / 1000, resendInSeconds: EMAIL_OTP_COOLDOWN_MS / 1000 });
 }
 
+/** Step 2: the code is checked (and used up). Only a right code gets a one-time token for the new-password screen. */
+async function verifyResetOtp(req, res) {
+  const c = await consumeEmailOtp(req.valid.body.challengeId, req.valid.body.code, { purpose: 'reset' });
+  const resetToken = randomToken(32);
+  await EmailOtp.updateOne({ _id: c._id }, { $set: { resetTokenHash: sha256(resetToken), resetTokenExpiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS) } });
+  res.json({ resetToken, expiresInSeconds: RESET_TOKEN_TTL_MS / 1000 });
+}
+
+/** Step 3: new password. The token works once and only within 15 minutes of the code being verified. */
 async function resetPasswordWithOtp(req, res) {
-  const { challengeId, code, password } = req.valid.body;
+  const { password } = req.valid.body;
   validatePasswordStrength(password);
-  const c = await consumeEmailOtp(challengeId, code, { purpose: 'reset' });
+  let c;
+  if (req.valid.body.resetToken) {
+    c = await EmailOtp.findOneAndUpdate(
+      { purpose: 'reset', resetTokenHash: sha256(req.valid.body.resetToken), resetTokenUsedAt: null, resetTokenExpiresAt: { $gt: new Date() } },
+      { $set: { resetTokenUsedAt: new Date() } },
+    );
+    if (!c) throw new AppError(400, 'RESET_EXPIRED', 'This reset has expired. Ask for a new code.');
+  } else {
+    c = await consumeEmailOtp(req.valid.body.challengeId, req.valid.body.code, { purpose: 'reset' });
+  }
   const user = await User.findOne({ _id: c.user, platformRole: 'user' }).select('+passwordHash');
   if (!user) throw new AppError(400, 'OTP_INVALID', 'This code is no longer valid. Ask for a new one.');
   user.passwordHash = await hashPassword(password);
@@ -10255,6 +10386,7 @@ async function resetPasswordWithOtp(req, res) {
 router.post('/auth/login/verify', loginLimiter, validate({ body: loginOtpVerifyBody }), verifyLoginOtp);
 router.post('/auth/login/resend', loginLimiter, validate({ body: loginOtpResendBody }), resendLoginOtp);
 router.post('/auth/password/forgot', loginLimiter, validate({ body: forgotBody }), forgotPassword);
+router.post('/auth/password/verify-otp', loginLimiter, validate({ body: resetVerifyBody }), verifyResetOtp);
 router.post('/auth/password/reset-otp', loginLimiter, validate({ body: resetOtpBody }), resetPasswordWithOtp);
 // Local tests only: read the in-memory mail outbox (never available in production).
 if (env.MAIL_TEST_OUTBOX && !env.isProd) {
@@ -10613,6 +10745,98 @@ platformRouter.post('/banners', requirePlatformPerm('banners.manage'), validate(
 platformRouter.patch('/banners/:id', requirePlatformPerm('banners.manage'), id, validate({ body: bannerUpdateBody }), updateBanner);
 platformRouter.delete('/banners/:id', requirePlatformPerm('banners.manage'), id, deleteBanner);
 router.get('/banners', authenticate, appBanners);
+
+// ======================= Member wallet + ₹50 joining bonus (skills/member-wallet) =======================
+const NO_WALLET = Object.freeze({ usedPaise: 0, lapsedPaise: 0 });
+
+/** +₹50 once per account, when a society with the bonus on approves the member. Safe to call twice. */
+async function creditJoiningBonus(userId, societyId) {
+  const society = await Society.findById(societyId).select('name settings').lean();
+  if (!society || society.settings?.joiningBonus === false) return null;
+  const now = new Date();
+  const u = await User.findOneAndUpdate(
+    { _id: userId, accountType: { $nin: ['vendor', 'delivery'] }, 'joiningBonus.creditedAt': null },
+    { $set: { joiningBonus: { creditedAt: now, society: societyId, amountPaise: JOINING_BONUS_PAISE } }, $inc: { walletPaise: JOINING_BONUS_PAISE } },
+    { returnDocument: 'after' },
+  ).lean();
+  if (!u) return null;
+  await WalletEntry.create({ user: u._id, direction: 'credit', reason: 'joining_bonus', amountPaise: JOINING_BONUS_PAISE, balanceAfterPaise: u.walletPaise, society: societyId, note: `Joining bonus · ${society.name}` });
+  notifyUsers([u._id], { society: societyId, type: 'wallet', title: 'You got ₹50 in your wallet 🎉', body: 'Joining bonus from NIVASA. Use it on any product or service in the Marketplace.', route: 'Wallet' }).catch(() => {});
+  return u;
+}
+
+/**
+ * Uses the member's wallet on a purchase: up to maxPaise is applied and the WHOLE wallet becomes ₹0 at once (the rest
+ * lapses). Atomic: two purchases at the same moment can't both use it.
+ */
+async function takeWallet(user, maxPaise) {
+  if (user.accountType && user.accountType !== 'member') throw forbidden('Only member accounts have a wallet.', 'MEMBER_ONLY');
+  if (!(maxPaise > 0)) throw badRequest('There is nothing to pay with the wallet.');
+  const before = await User.findOneAndUpdate({ _id: user._id, walletPaise: { $gt: 0 } }, { $set: { walletPaise: 0 } }, { returnDocument: 'before' }).select('walletPaise').lean();
+  if (!before) throw conflict('Your wallet is empty.', 'WALLET_EMPTY');
+  const usedPaise = Math.min(before.walletPaise, maxPaise);
+  return { usedPaise, lapsedPaise: before.walletPaise - usedPaise };
+}
+
+/** The purchase didn't happen: put back exactly what was taken (no history entries were written yet). */
+async function giveWalletBack(userId, w) {
+  const total = (w?.usedPaise || 0) + (w?.lapsedPaise || 0);
+  if (total > 0) await User.updateOne({ _id: userId }, { $inc: { walletPaise: total } });
+}
+
+async function recordWalletUse(userId, refKind, ref, w, label) {
+  if (!(w.usedPaise > 0)) return;
+  await WalletEntry.create({ user: userId, direction: 'debit', reason: 'used', amountPaise: w.usedPaise, balanceAfterPaise: w.lapsedPaise, refKind, ref, note: label?.slice(0, 200) });
+  if (w.lapsedPaise > 0) await WalletEntry.create({ user: userId, direction: 'debit', reason: 'lapsed', amountPaise: w.lapsedPaise, balanceAfterPaise: 0, refKind, ref, note: 'Rest of the wallet ends when it is used' });
+}
+
+/** Order / booking cancelled or declined: everything the wallet gave comes back, exactly once. */
+async function refundWallet(refKind, refId) {
+  const Model = refKind === 'order' ? ProductOrder : ServiceBooking;
+  const d = await Model.findOneAndUpdate({ _id: refId, walletPaise: { $gt: 0 }, walletRefundedAt: null }, { $set: { walletRefundedAt: new Date() } }, { returnDocument: 'after' }).select('customer walletPaise walletLapsedPaise orderNumber offerTitle').lean();
+  if (!d) return false;
+  const amountPaise = d.walletPaise + (d.walletLapsedPaise || 0);
+  const u = await User.findOneAndUpdate({ _id: d.customer }, { $inc: { walletPaise: amountPaise } }, { returnDocument: 'after' }).select('walletPaise').lean();
+  await WalletEntry.create({ user: d.customer, direction: 'credit', reason: 'refund', amountPaise, balanceAfterPaise: u?.walletPaise ?? amountPaise, refKind, ref: refId, note: refKind === 'order' ? `Order ${d.orderNumber} cancelled` : `Booking "${d.offerTitle}" cancelled` });
+  notifyUsers([d.customer], { type: 'wallet', title: `${formatINR(amountPaise)} back in your wallet`, body: refKind === 'order' ? `Order ${d.orderNumber} was cancelled.` : `Your booking "${d.offerTitle}" was cancelled.`, route: 'Wallet' }).catch(() => {});
+  return true;
+}
+
+const WALLET_REASON_TEXT = { joining_bonus: 'Joining bonus', used: 'Used on a purchase', lapsed: 'Rest of wallet ended', refund: 'Refund' };
+function requireMemberAccount(req, _res, next) {
+  if (req.user.accountType && req.user.accountType !== 'member') return next(forbidden('Only member accounts have a wallet.', 'MEMBER_ONLY'));
+  next();
+}
+
+async function myWallet(req, res) {
+  const [u, entries] = await Promise.all([
+    User.findById(req.user._id).select('walletPaise joiningBonus').populate('joiningBonus.society', 'name').lean(),
+    WalletEntry.find({ user: req.user._id }).sort({ createdAt: -1, _id: -1 }).limit(50).lean(),
+  ]);
+  res.json({
+    balancePaise: u?.walletPaise || 0,
+    joiningBonus: u?.joiningBonus?.creditedAt ? { amountPaise: u.joiningBonus.amountPaise || JOINING_BONUS_PAISE, creditedAt: u.joiningBonus.creditedAt, society: u.joiningBonus.society ? { _id: u.joiningBonus.society._id, name: u.joiningBonus.society.name } : null } : null,
+    rules: { usableOn: ['products', 'services'], wholeWalletAtOnce: true },
+    items: entries.map((e) => ({ _id: e._id, direction: e.direction, reason: e.reason, title: WALLET_REASON_TEXT[e.reason], note: e.note || null, amountPaise: e.amountPaise, balanceAfterPaise: e.balanceAfterPaise, ref: e.ref ? { kind: e.refKind, _id: e.ref } : null, createdAt: e.createdAt })),
+  });
+}
+
+async function walletBonusSeen(req, res) {
+  await User.updateOne({ _id: req.user._id, 'joiningBonus.creditedAt': { $ne: null }, 'joiningBonus.seenAt': null }, { $set: { 'joiningBonus.seenAt': new Date() } });
+  res.json({ ok: true });
+}
+
+const joiningBonusBody = z.object({ enabled: z.boolean() }).strict();
+async function setSocietyJoiningBonus(req, res) {
+  const s = await Society.findByIdAndUpdate(req.valid.params.id, { 'settings.joiningBonus': req.valid.body.enabled }, { returnDocument: 'after' }).select('name settings').lean();
+  if (!s) throw notFound('Society');
+  await audit(req, { action: 'society.joining_bonus', society: s._id, targetType: 'Society', targetId: s._id, summary: `₹50 joining bonus for new members ${req.valid.body.enabled ? 'on' : 'off'}` });
+  res.json({ joiningBonus: s.settings?.joiningBonus !== false });
+}
+
+router.get('/wallet', authenticate, requireMemberAccount, myWallet);
+router.post('/wallet/bonus-seen', authenticate, requireMemberAccount, walletBonusSeen);
+platformRouter.patch('/societies/:id/joining-bonus', requirePlatformPerm('societies.manage'), id, validate({ body: joiningBonusBody }), setSocietyJoiningBonus);
 
 platformRouter.get('/vendors', requirePlatformPerm('vendors.view'), page, listVendors);
 platformRouter.post('/vendors', requirePlatformPerm('vendors.manage'), validate({ body: adminVendorCreate }), createVendorByAdmin);

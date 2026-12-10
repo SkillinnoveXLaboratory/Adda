@@ -172,6 +172,13 @@ function serve() {
   });
 }
 
+/** New members see the one-time “you got ₹50” popup on Home (skills/member-wallet): check it, then close it. */
+async function closeBonusPopup(page) {
+  const close = page.getByTestId('bonus-close');
+  if (await close.isVisible({ timeout: 4000 }).catch(() => false)) await close.click();
+  await page.getByTestId('joining-bonus-popup').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+}
+
 /** DOM checks run inside the page. */
 async function inspect(page) {
   return page.evaluate(() => {
@@ -270,7 +277,7 @@ async function main() {
     ['bills', '/bills'], ['community', '/community'], ['notices', '/notices'], ['complaints', '/complaints'], ['complaint-new', '/complaints/new'],
     ['amenities', '/facilities'], ['bookings', '/bookings'], ['payments', '/payments'], ['service-requests', '/service-requests'],
     ['notifications', '/notifications'], ['marketplace', '/marketplace'], ['properties', '/properties'], ['my-listings', '/my-listings'],
-    ['memberships', '/memberships'], ['edit-profile', '/edit-profile'], ['change-password', '/change-password'], ['service-bookings', '/service-bookings'],
+    ['memberships', '/memberships'], ['edit-profile', '/edit-profile'], ['change-password', '/change-password'], ['service-bookings', '/service-bookings'], ['wallet', '/wallet'],
     ...(data.invoiceId ? [['invoice', `/invoice/${data.invoiceId}`]] : []),
     ['property-detail', `/properties/${data.propertyId}`],
     ['services-list', '/offers'], ['market', '/market'], ['service-detail', `/offers/${data.offerId}`], ['service-book', `/offers/book?id=${data.offerId}`],
@@ -294,6 +301,7 @@ async function main() {
       await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
       await page.getByRole('button', { name: 'Login', exact: true }).click();
       await page.waitForURL(/\/home$/, { timeout: 15000 });
+      await closeBonusPopup(page);
 
       for (const [name, url] of screens) {
         await check(page, w, name, url);
@@ -340,6 +348,7 @@ async function main() {
       await ppage.getByLabel('Password', { exact: true }).fill(PASSWORD);
       await ppage.getByRole('button', { name: 'Login', exact: true }).click();
       await ppage.waitForURL(/\/home$/, { timeout: 15000 });
+      await closeBonusPopup(ppage);
       await check(ppage, w, 'polls-before-vote', '/polls');
       try {
         const card = ppage.getByTestId(`poll-${data.polls.open}`);
@@ -378,7 +387,7 @@ async function main() {
 // ======================================================================= vendors, marketplace, near me, discount
 // (skills/vendor-marketplace, skills/location-maps). Member: Marketplace → Near me (browser GPS) with km chips and
 // "x.x km away", service detail → Apply discount → booking form "you pay ₹1,100". Vendor: sign-up with shop + GPS
-// location → KYC; seeded vendor (Vendor switch) → dashboard, Shop settings, service form "Members see ₹1,200",
+// location → KYC; seeded vendor (Vendor switch) → dashboard, Shop settings, service form "Members see ₹1,000",
 // Earnings (₹1,000 earned from the seeded ₹1,100 cash job), bookings with the settlement.
 async function vendorMarketFlows(browser, w, data) {
   const ctxOpts = { viewport: { width: w, height: Math.round(w * 2.05) }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, geolocation: HERE, permissions: ['geolocation'] };
@@ -403,6 +412,7 @@ async function vendorMarketFlows(browser, w, data) {
   await step('member sign-in', async () => {
     await signIn(m, data.phone, 'member');
     await m.waitForURL(/\/home$/, { timeout: 15000 });
+    await closeBonusPopup(m);
   });
   await step('home → Marketplace', async () => {
     await expectRoute(m, w, 'home marketplace card', () => m.getByTestId('home-marketplace').click(), /\/market$/);
@@ -427,14 +437,14 @@ async function vendorMarketFlows(browser, w, data) {
     await go(m, `http://localhost:${PORT}/offers/${data.offerId}`);
     await m.getByTestId('offer-price-shown').waitFor({ timeout: 8000 });
     const shown = await m.getByTestId('offer-price-shown').innerText();
-    if (!/1,200/.test(shown)) fail(w, 'service-detail', `member price shows "${shown}" (expected ₹1,200)`);
+    if (!/1,000/.test(shown)) fail(w, 'service-detail', `member price shows "${shown}" (expected ₹1,000, the listed price)`);
     if (!(await m.getByText('Sharma Home Services').first().isVisible())) fail(w, 'service-detail', 'shop name not shown');
     await check(m, w, 'service-detail-discount');
     await m.getByRole('button', { name: 'Apply discount' }).click();
     await m.waitForURL(/\/offers\/book/, { timeout: 8000 });
     await m.getByTestId('discount-applied').waitFor({ timeout: 8000 });
     const t = await m.getByTestId('discount-applied').innerText();
-    if (!/−₹100(\.00)?, you pay ₹1,100/.test(t)) fail(w, 'service-book-discount', `discount box says "${t.replace(/\s+/g, ' ')}"`);
+    if (!/−₹100(\.00)?, you pay ₹900/.test(t)) fail(w, 'service-book-discount', `discount box says "${t.replace(/\s+/g, ' ')}"`);
     await check(m, w, 'service-book-discount');
     if (await m.getByText(/coupon/i).first().isVisible().catch(() => false)) fail(w, 'service-book-discount', 'coupon text still shown');
     await m.getByRole('button', { name: 'Remove discount' }).click();
@@ -461,7 +471,7 @@ async function vendorMarketFlows(browser, w, data) {
     await v.getByTestId('offer-price').fill('1000');
     await v.getByTestId('members-see').waitFor({ timeout: 8000 });
     const t = await v.getByTestId('members-see').innerText();
-    if (!/1,200/.test(t)) fail(w, 'vendor-service-form', `members-see shows "${t}" (expected ₹1,200)`);
+    if (!/1,000/.test(t)) fail(w, 'vendor-service-form', `members-see shows "${t}" (expected ₹1,000, the listed price)`);
     await check(v, w, 'vendor-service-form');
   });
   await step('vendor earnings', async () => {
@@ -682,6 +692,7 @@ async function gateFlows(browser, w, g) {
     await m.page.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await m.page.getByRole('button', { name: 'Login', exact: true }).click();
     await m.page.waitForURL(/\/home$/, { timeout: 15000 });
+    await closeBonusPopup(m.page);
     await go(m.page, `http://localhost:${PORT}/manage`);
     const badge = await m.page.getByRole('button', { name: /^Guests, \d+$/ }).waitFor({ timeout: 8000 }).then(() => true).catch(() => false);
     if (!badge) fail(w, 'society', 'Guests tile has no unread-notes badge');

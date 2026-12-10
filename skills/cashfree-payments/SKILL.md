@@ -49,8 +49,8 @@ events), whitelist the domain `adda.skillinnovex.in` for checkout. Sandbox Easy 
 | booking (service) | booking `accepted` or `completed`, listed price (cancel/decline after paying → full refund) | split: vendor gets `vendorEarnings` | settlement like cash mark-paid, `method: 'online'` |
 | order (product) | at checkout (`paymentMethod: online`) | split: vendor gets `vendorEarnings` | order `awaiting_payment → placed` |
 
-Split amount for vendors = payable − (commission − discount) = vendor price total (+ delivery charge). NIVASA keeps
-commission − discount. Vendors must have an **active** Cashfree vendor account (`payout.status = active`) for online
+Split amount for vendors = min(vendor earnings, amount paid online); vendor earnings = vendor price total (+ delivery
+charge). NIVASA keeps commission − discount − member wallet (the wallet is NIVASA's cost; see skills/member-wallet). Vendors must have an **active** Cashfree vendor account (`payout.status = active`) for online
 pay; otherwise 409 `VENDOR_PAYOUT_NOT_READY` and COD/cash still works.
 
 ## Vendor payout account (Easy Split "vendor verification")

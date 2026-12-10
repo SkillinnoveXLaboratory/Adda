@@ -9,7 +9,7 @@ import { api } from '../../lib/api';
 import { timeAgo } from '../../lib/format';
 import { colors } from '../../theme';
 
-const ICON = { membership: 'people', announcement: 'megaphone', complaint: 'construct', bill: 'receipt', payment: 'wallet', reminder: 'alarm', booking: 'calendar', service: 'build', listing: 'pricetag', community: 'chatbubbles', poll: 'checkbox', system: 'information-circle', vendor: 'shield-checkmark', ad: 'rocket', visitor: 'person-add', order: 'cube' };
+const ICON = { membership: 'people', announcement: 'megaphone', complaint: 'construct', bill: 'receipt', payment: 'wallet', reminder: 'alarm', booking: 'calendar', service: 'build', listing: 'pricetag', community: 'chatbubbles', poll: 'checkbox', system: 'information-circle', vendor: 'shield-checkmark', ad: 'rocket', visitor: 'person-add', order: 'cube', wallet: 'gift' };
 
 /** Maps the server's notification route hint to an app screen. */
 function hrefFor(n, isMember, isVendor) {
@@ -19,6 +19,7 @@ function hrefFor(n, isMember, isVendor) {
     const vendorRoutes = { MyProperties: '/vendor-listings?tab=property', MyServices: '/vendor-listings?tab=service', VendorServices: '/vendor-listings?tab=service', VendorBookings: '/vendor-bookings', VendorAds: '/ads', VendorKyc: '/kyc', Home: '/dashboard', MyProducts: '/vendor-listings?tab=product', VendorOrders: id ? `/vendor-orders/${id}` : '/vendor-bookings?tab=orders' };
     return vendorRoutes[r] || null;
   }
+  if (r === 'Wallet') return '/wallet';
   if (r === 'MyServiceBookings') return '/service-bookings';
   if (r === 'MyOrders') return id ? `/my-orders/${id}` : '/my-orders';
   if (!isMember && !['MyProperties', 'MyMarketplace', 'MyServices'].includes(r)) return null;
@@ -90,8 +91,8 @@ export default function Notifications() {
       await refreshProfile().catch(() => {});
       return router.replace('/');
     }
-    // A KYC decision changes what a vendor can do — refresh the profile first.
-    if (n.type === 'vendor') await refreshProfile().catch(() => {});
+    // A KYC decision changes what a vendor can do, a wallet credit changes the balance — refresh the profile first.
+    if (n.type === 'vendor' || n.type === 'wallet') await refreshProfile().catch(() => {});
     const href = hrefFor(n, isMember, isVendor);
     if (href) router.push(href);
   };

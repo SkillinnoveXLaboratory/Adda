@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useToast } from '../context/toast';
 import { api } from '../lib/api';
 import { confirm } from '../lib/dialog';
-import { dayLabel, formatDateTime, money, time12, titleCase, toPaise } from '../lib/format';
+import { dayLabel, feeLine, formatDateTime, money, time12, titleCase, toPaise } from '../lib/format';
 import { colors, shadow } from '../theme';
 import { PayButton, useCheckout } from './Checkout';
 import { Badge, Button, Field, T } from './ui';
@@ -72,10 +72,12 @@ export function BookingCard({ booking: b, onChanged }) {
 
   const markPaid = async () => {
     const paise = toPaise(amount);
-    if (!Number.isFinite(paise) || paise <= 0) return setAmountError('Enter the amount you received, e.g. 1100');
+    // A booking the member's wallet fully paid is marked paid with ₹0 cash.
+    const walletCovered = payable === 0 && pr.walletPaise > 0;
+    if (!Number.isFinite(paise) || paise < 0 || (paise === 0 && !walletCovered)) return setAmountError('Enter the amount you received, e.g. 1100');
     if (paise > 100000000) return setAmountError('That amount is too large');
     setAmountError(null);
-    const ok = await confirm({ title: `Record ${money(paise)} received in cash?`, message: 'This can’t be changed later. The customer will see it.', confirmText: 'Mark as paid' });
+    const ok = await confirm({ title: paise === 0 ? 'Mark as paid? The member’s wallet covered it.' : `Record ${money(paise)} received in cash?`, message: 'This can’t be changed later. The customer will see it.', confirmText: 'Mark as paid' });
     if (!ok) return;
     setBusy('mark-paid');
     try {
@@ -150,9 +152,10 @@ export function BookingCard({ booking: b, onChanged }) {
         <View style={styles.price} testID="booking-pricing">
           <Line label="Service price" value={money(memberPrice)} />
           {pr.discountApplied && pr.discountPaise ? <Line label="NIVASA discount applied" value={`− ${money(pr.discountPaise)}`} tone={colors.green} /> : null}
+          {pr.walletPaise ? <Line label={vendorView ? 'Member’s wallet (paid by NIVASA)' : 'From your wallet'} value={`− ${money(pr.walletPaise)}`} tone={colors.green} /> : null}
           <Line label={vendorView ? 'Customer pays' : 'You pay'} value={money(pr.payablePaise ?? memberPrice)} strong testID="booking-payable-line" />
           {/* The NIVASA fee is the vendor's business only: members never see it. */}
-          {vendorView && pr.commissionPaise ? <Line label={`NIVASA fee${pr.commissionPercent ? ` (${pr.commissionPercent}%)` : ''}${pr.discountApplied && pr.discountPaise ? ', less the discount NIVASA covers' : ''}`} value={`− ${money(pr.commissionPaise - (pr.discountApplied ? pr.discountPaise || 0 : 0))}`} /> : null}
+          {vendorView && pr.commissionPaise ? <Line label={`NIVASA fee${pr.commissionPercent ? ` (${pr.commissionPercent}%)` : ''}${(pr.discountApplied && pr.discountPaise) || pr.walletPaise ? ', less what NIVASA covers' : ''}`} value={feeLine(pr.commissionPaise - (pr.discountApplied ? pr.discountPaise || 0 : 0) - (pr.walletPaise || 0))} /> : null}
           {vendorView && pr.vendorEarningsPaise != null ? <Line label="You earn" value={money(pr.vendorEarningsPaise)} strong tone={colors.green} testID="booking-you-earn" /> : null}
         </View>
       ) : (
@@ -169,7 +172,8 @@ export function BookingCard({ booking: b, onChanged }) {
           <Line label="Cash collected" value={money(pay.cashPaise ?? pay.amountPaise)} />
           {pay.commissionPaise ? <Line label="NIVASA fee" value={money(pay.commissionPaise)} /> : null}
           {pay.discountPaise ? <Line label="Discount NIVASA gave the member" value={`− ${money(pay.discountPaise)}`} tone={colors.green} /> : null}
-          <Line label="NIVASA’s share" value={money(pay.netToPlatformPaise || 0)} tone={pay.netToPlatformPaise > 0 ? colors.amber : undefined} />
+          {pay.walletPaise ? <Line label="Member’s wallet (paid by NIVASA)" value={`− ${money(pay.walletPaise)}`} tone={colors.green} /> : null}
+          {pay.platformOwesVendorPaise ? <Line label="NIVASA owes you" value={money(pay.platformOwesVendorPaise)} tone={colors.green} /> : <Line label="NIVASA’s share" value={money(pay.netToPlatformPaise || 0)} tone={pay.netToPlatformPaise > 0 ? colors.amber : undefined} />}
           <Line label="You earned" value={money(pay.vendorEarningsPaise)} strong tone={colors.green} />
         </View>
       ) : null}
@@ -208,7 +212,7 @@ export function BookingCard({ booking: b, onChanged }) {
       {vendorView && b.actions?.includes('mark-paid') ? (
         paying ? (
           <View style={{ gap: 8 }}>
-            <Field label="Amount received in cash" value={amount} onChangeText={(v) => (setAmount(v.replace(/[^\d.]/g, '')), setAmountError(null))} keyboardType="decimal-pad" prefix="₹" error={amountError} hint={payable ? `The customer should pay ${money(payable)}.` : 'Enter what the customer paid you.'} testID="mark-paid-amount" />
+            <Field label="Amount received in cash" value={amount} onChangeText={(v) => (setAmount(v.replace(/[^\d.]/g, '')), setAmountError(null))} keyboardType="decimal-pad" prefix="₹" error={amountError} hint={payable ? `The customer should pay ${money(payable)}.` : pr.walletPaise > 0 ? 'The member’s wallet covered it — enter 0.' : 'Enter what the customer paid you.'} testID="mark-paid-amount" />
             <View style={styles.actions}>
               <Button small title="Cancel" variant="alt" onPress={() => setPaying(false)} style={{ flex: 1 }} />
               <Button small title="Confirm paid" icon="checkmark" variant="brand" loading={busy === 'mark-paid'} onPress={markPaid} style={{ flex: 1.3 }} />

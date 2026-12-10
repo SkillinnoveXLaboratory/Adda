@@ -91,11 +91,12 @@ export default function Earnings() {
             {d.range?.from || d.range?.to ? `${d.range.from ? formatDate(d.range.from) : 'Start'} – ${d.range.to ? formatDate(d.range.to) : 'today'}` : 'All time'} · India time{vendorId ? ` · ${vendorName}` : ' · all vendors'}
           </p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-6 xl:grid-cols-3">
-            <MetricCard tone="green" label="NIVASA net earnings" value={<NetAmount paise={t.platformNetPaise} className="!text-2xl !font-bold" />} icon="fa-solid fa-sack-dollar" footer="Commission − member discounts" testId="earn-net" />
+            <MetricCard tone="green" label="NIVASA net earnings" value={<NetAmount paise={t.platformNetPaise} className="!text-2xl !font-bold" />} icon="fa-solid fa-sack-dollar" footer="Commission − member discounts − member wallets" testId="earn-net" />
             <MetricCard tone="purple" label="NIVASA commission" value={formatINR(t.commissionPaise)} icon="fa-solid fa-percent" footer="Taken out of vendors’ prices" testId="earn-commission" />
             <MetricCard tone="orange" label="Member discounts" value={formatINR(t.memberDiscountsPaise)} icon="fa-solid fa-tag" footer="Given back to members out of the commission" testId="earn-discounts" />
+            <MetricCard tone="orange" label="Member wallets used" value={formatINR(t.memberWalletPaise || 0)} icon="fa-solid fa-gift" footer={t.platformOwesVendorsPaise ? `NIVASA owes vendors ${formatINR(t.platformOwesVendorsPaise)} for these` : 'Joining bonus spent by members, paid by NIVASA'} testId="earn-wallet" />
             <MetricCard tone="cyan" label="Vendor earnings" value={formatINR(t.vendorEarningsPaise)} icon="fa-solid fa-wallet" footer="Cash − NIVASA net" testId="earn-vendors" />
-            <MetricCard tone="purple" label="Member prices" value={formatINR(t.grossPaise)} icon="fa-solid fa-indian-rupee-sign" footer={`${formatINR(t.cashCollectedPaise)} cash + ${formatINR(t.memberDiscountsPaise)} member discounts`} testId="earn-gross" />
+            <MetricCard tone="purple" label="Member prices" value={formatINR(t.grossPaise)} icon="fa-solid fa-indian-rupee-sign" footer={`${formatINR(t.cashCollectedPaise)} cash + ${formatINR(t.memberDiscountsPaise)} discounts + ${formatINR(t.memberWalletPaise || 0)} wallets`} testId="earn-gross" />
             <MetricCard tone="green" label="Paid jobs & orders" value={formatNumber(t.paidJobs)} icon="fa-solid fa-circle-check" footer={d.breakdown ? `${formatNumber(d.breakdown.services?.paidJobs || 0)} service jobs · ${formatNumber(d.breakdown.products?.paidJobs || 0)} product orders` : 'Jobs vendors marked as paid'} testId="earn-jobs" />
           </div>
 

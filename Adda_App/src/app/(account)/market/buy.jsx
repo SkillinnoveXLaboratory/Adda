@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { PayButton, TestModeBadge, useCheckout, usePaymentsConfig } from '../../../components/Checkout';
 import { DiscountOffer } from '../../../components/Pricing';
 import { ShopBadge } from '../../../components/OfferCard';
+import { WalletOption, walletSplit } from '../../../components/Wallet';
 import { AsyncView, Button, Card, DetailHeader, Field, Hint, IconButton, LoadingList, Screen, SectionTitle, T, TextLink } from '../../../components/ui';
 import { useAuth } from '../../../context/auth';
 import { useToast } from '../../../context/toast';
@@ -69,7 +70,7 @@ function Line({ label, value, strong, tone, testID }) {
 }
 
 function BuyForm({ product: p, reload }) {
-  const { activeMembership: m, isVendor } = useAuth();
+  const { activeMembership: m, isVendor, wallet, refreshProfile } = useAuth();
   const toast = useToast();
   const params = useLocalSearchParams();
   const payments = usePaymentsConfig();
@@ -85,6 +86,8 @@ function BuyForm({ product: p, reload }) {
   const [note, setNote] = useState('');
   const [discount, setDiscount] = useState(params.discount === '1' && canDiscount);
   const [method, setMethod] = useState('cod');
+  const walletBalance = wallet?.balancePaise || 0;
+  const [useWallet, setUseWallet] = useState(false);
   const [onlineBlocked, setOnlineBlocked] = useState(null); // reason the shop / gateway can't take online payment
   const [errors, setErrors] = useState({});
   const [formError, setFormError] = useState(null);
@@ -93,9 +96,15 @@ function BuyForm({ product: p, reload }) {
   const itemsTotal = unit * qty;
   const discountTotal = discount ? pr.discountPaise * qty : 0;
   const deliveryCharge = fulfilment === 'delivery' ? p.deliveryChargePaise || 0 : 0;
-  const total = itemsTotal - discountTotal + deliveryCharge;
+  const beforeWallet = itemsTotal - discountTotal + deliveryCharge;
+  // Wallet (whole balance at once): up to the amount due, the rest ends. Fully covered → nothing to pay, no gateway.
+  const walletUsed = useWallet ? walletSplit(walletBalance, beforeWallet).used : 0;
+  const total = beforeWallet - walletUsed;
+  const paidByWallet = useWallet && total === 0;
+  // Cashfree can't take less than ₹1: a tiny rest after the wallet is paid on delivery / at pickup.
+  const tinyRest = useWallet && total > 0 && total < 100;
 
-  const onlineReason = !payments.loaded ? 'Checking online payment…' : !payments.configured ? 'Online payment is not available yet.' : onlineBlocked;
+  const onlineReason = !payments.loaded ? 'Checking online payment…' : !payments.configured ? 'Online payment is not available yet.' : tinyRest ? 'Less than ₹1 is left after the wallet — pay it in cash.' : onlineBlocked;
   const onlineOk = !onlineReason;
 
   const goToOrder = (orderId) => router.replace(`/my-orders/${orderId}`);
@@ -118,21 +127,27 @@ function BuyForm({ product: p, reload }) {
           ...(fulfilment === 'delivery' && { address: address.trim() }),
           ...(note.trim() && { note: note.trim() }),
           ...(discount && { applyDiscount: true }),
-          paymentMethod: method,
+          ...(useWallet && { useWallet: true }),
+          paymentMethod: paidByWallet || tinyRest ? 'cod' : method,
         },
       });
       const order = res.order;
+      if (useWallet) refreshProfile().catch(() => {});
       if (method === 'online' && res.checkout) {
         setPlaced(order._id);
         toast.info(`Order ${order.orderNumber} reserved — complete the payment`);
         await pay.start(`/product-orders/${order._id}/pay`, { checkout: res.checkout });
         return;
       }
-      toast.success(`Order ${order.orderNumber} placed`);
+      toast.success(order.walletPaise ? `Order ${order.orderNumber} placed · ${money(order.walletPaise)} from your wallet` : `Order ${order.orderNumber} placed`);
       goToOrder(order._id);
     } catch (err) {
       if (err.code === 'NO_DISCOUNT') setDiscount(false);
       if (err.code === 'OUT_OF_STOCK') reload();
+      if (err.code === 'WALLET_EMPTY') {
+        setUseWallet(false);
+        refreshProfile().catch(() => {});
+      }
       if (['VENDOR_PAYOUT_NOT_READY', 'PAYMENTS_UNAVAILABLE'].includes(err.code)) {
         setOnlineBlocked(err.message || payErrorCopy(err).message);
         setMethod('cod');
@@ -143,13 +158,14 @@ function BuyForm({ product: p, reload }) {
   });
 
   const codLabel = fulfilment === 'pickup' ? 'Pay at pickup' : 'Pay on delivery';
-  const placeTitle = method === 'online' ? `Pay ${money(total)}` : `Place order · ${money(total)}`;
+  const payOnline = method === 'online' && !paidByWallet && !tinyRest;
+  const placeTitle = paidByWallet ? 'Place order · paid with wallet' : payOnline ? `Pay ${money(total)}` : `Place order · ${money(total)}`;
 
   return (
     <Screen
       header={<DetailHeader title="Buy" fallback={`/market/product/${p._id}`} />}
       footer={
-        isVendor || maxQty < 1 ? null : method === 'online' ? (
+        isVendor || maxQty < 1 ? null : payOnline ? (
           <PayButton title={placeTitle} onPress={submit} loading={busy || pay.busy} testID="place-order" />
         ) : (
           <Button title={placeTitle} icon="bag-check-outline" variant="gold" onPress={submit} loading={busy} testID="place-order" />
@@ -205,25 +221,39 @@ function BuyForm({ product: p, reload }) {
         </>
       ) : null}
 
+      {walletBalance > 0 && !isVendor ? (
+        <>
+          <SectionTitle title="Wallet" />
+          <WalletOption balancePaise={walletBalance} payablePaise={beforeWallet} applied={useWallet} onToggle={() => setUseWallet((x) => !x)} />
+        </>
+      ) : null}
+
       <SectionTitle title="Payment" />
-      <View style={{ gap: 8 }} accessibilityRole="radiogroup">
-        <Choice icon="cash-outline" title={codLabel} subtitle={fulfilment === 'pickup' ? 'Pay the shop in cash or UPI when you collect it.' : 'Pay in cash or UPI when it arrives.'} selected={method === 'cod'} onPress={() => setMethod('cod')} testID="pay-cod" />
-        <Choice
-          icon="card-outline"
-          title="Pay online"
-          subtitle={onlineOk ? 'UPI, cards or net banking via Cashfree.' : onlineReason}
-          selected={method === 'online'}
-          disabled={!onlineOk}
-          onPress={() => setMethod('online')}
-          testID="pay-online"
-          right={payments.testMode && onlineOk ? <TestModeBadge /> : null}
-        />
-      </View>
+      {paidByWallet ? (
+        <Hint tone="green" icon="checkmark-circle-outline">
+          Your wallet pays for the whole order. Nothing to pay on delivery or at pickup.
+        </Hint>
+      ) : (
+        <View style={{ gap: 8 }} accessibilityRole="radiogroup">
+          <Choice icon="cash-outline" title={codLabel} subtitle={fulfilment === 'pickup' ? 'Pay the shop in cash or UPI when you collect it.' : 'Pay in cash or UPI when it arrives.'} selected={method === 'cod' || !onlineOk} onPress={() => setMethod('cod')} testID="pay-cod" />
+          <Choice
+            icon="card-outline"
+            title="Pay online"
+            subtitle={onlineOk ? 'UPI, cards or net banking via Cashfree.' : onlineReason}
+            selected={method === 'online' && onlineOk}
+            disabled={!onlineOk}
+            onPress={() => setMethod('online')}
+            testID="pay-online"
+            right={payments.testMode && onlineOk ? <TestModeBadge /> : null}
+          />
+        </View>
+      )}
 
       <View style={styles.summary} testID="order-summary">
         <Line label={`${money(unit)} × ${qty}`} value={money(itemsTotal)} />
         {discountTotal > 0 ? <Line label="NIVASA discount" value={`− ${money(discountTotal)}`} tone={colors.green} /> : null}
         {fulfilment === 'delivery' ? <Line label="Delivery charge" value={deliveryCharge > 0 ? `+ ${money(deliveryCharge)}` : 'Free'} /> : null}
+        {walletUsed > 0 ? <Line label="From your wallet" value={`− ${money(walletUsed)}`} tone={colors.green} testID="order-wallet" /> : null}
         <View style={styles.rule} />
         <Line label="You pay" value={money(total)} strong testID="order-total" />
       </View>
@@ -234,7 +264,7 @@ function BuyForm({ product: p, reload }) {
           {formError.action ? <TextLink title={formError.action.title} onPress={() => router.push(formError.action.href)} /> : null}
         </View>
       ) : null}
-      {method === 'online' ? (
+      {payOnline ? (
         <T size={11.5} color={colors.muted} style={{ lineHeight: 17 }}>
           The items are held for you for 30 minutes while you pay. If the payment isn’t completed, the order is cancelled automatically.
         </T>

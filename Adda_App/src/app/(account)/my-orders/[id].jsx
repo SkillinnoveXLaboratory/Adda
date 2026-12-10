@@ -148,10 +148,11 @@ function OrderDetail({ o, state }) {
         <KeyValue label={`${money(o.memberUnitPaise)} × ${o.quantity}`} value={money(o.memberTotalPaise)} />
         {o.discountPaise > 0 ? <KeyValue label="NIVASA discount" value={`− ${money(o.discountPaise)}`} valueColor={colors.green} /> : null}
         {o.fulfilment === 'delivery' ? <KeyValue label="Delivery charge" value={o.deliveryChargePaise > 0 ? `+ ${money(o.deliveryChargePaise)}` : 'Free'} /> : null}
+        {o.walletPaise > 0 ? <KeyValue label="From your wallet" value={`− ${money(o.walletPaise)}`} valueColor={colors.green} /> : null}
         <Divider dashed />
         <KeyValue label="Total" value={money(o.payablePaise)} strong />
         <Divider />
-        <KeyValue label="Payment method" value={o.paymentMethod === 'online' ? 'Online (Cashfree)' : o.fulfilment === 'pickup' ? 'Pay at pickup' : 'Pay on delivery'} />
+        <KeyValue label="Payment method" value={o.payablePaise === 0 && o.walletPaise > 0 ? 'Paid with wallet' : o.paymentMethod === 'online' ? 'Online (Cashfree)' : o.fulfilment === 'pickup' ? 'Pay at pickup' : 'Pay on delivery'} />
         <T size={12.5} color={o.payment?.status === 'refund_pending' ? colors.amber : colors.muted} style={{ marginTop: 4, lineHeight: 18 }} testID="order-payment-text">
           {paymentText(o)}
         </T>

@@ -126,8 +126,9 @@ export default function Earnings() {
             <Stat label="NIVASA share" value={money(t.platformNetPaise)} />
             <Stat label="NIVASA fee" value={money(t.commissionPaise)} />
             <Stat label="Member discounts" value={money(t.memberDiscountsPaise)} note="paid by NIVASA" />
+            <Stat label="Member wallets" value={money(t.memberWalletPaise || 0)} note={t.platformOwesVendorsPaise ? `NIVASA owes you ${money(t.platformOwesVendorsPaise)}` : 'paid by NIVASA'} />
           </View>
-          <Hint icon="information-circle-outline">You earned = amount received − NIVASA’s share. NIVASA’s share is its fee minus the discounts it gave members.</Hint>
+          <Hint icon="information-circle-outline">You earned = amount received − NIVASA’s share. NIVASA’s share is its fee minus the discounts and wallet money it gave members. If that goes below zero, NIVASA owes you the difference.</Hint>
 
           {bd ? (
             <>

@@ -40,8 +40,10 @@ There are **no coupons** any more and **no platform-wide commission setting**.
    once the booking is `accepted` (or `completed`) — see skills/cashfree-payments; a paid booking that is then
    cancelled/declined is refunded in full automatically.
 7. **Mark paid (cash).** Vendor records the cash received once after `completed` (prefilled with `payablePaise`).
-   Settlement fixed then: `cashPaise`, `commissionPaise`, `discountPaise`, `netToPlatformPaise = commission − discount`,
-   `vendorEarningsPaise = cash − netToPlatform`. (₹900 cash → vendor ₹800, NIVASA ₹100, member saved ₹100.)
+   Settlement fixed then: `cashPaise`, `commissionPaise`, `discountPaise`, `walletPaise`,
+   `netToPlatformPaise = commission − discount − wallet`, `vendorEarningsPaise = cash − netToPlatform`,
+   `platformOwesVendorPaise = max(0, −net)`. (₹900 cash → vendor ₹800, NIVASA ₹100, member saved ₹100.) The member
+   wallet (skills/member-wallet) is NIVASA's cost; vendor earnings never change. ₹0 cash only when the wallet paid all.
    For "price on request": commission = round(cash × bps/10000) and comes out of the cash (no discount).
 8. **Earnings.** Vendor: `GET /vendor/earnings` (app screen). Master Admin: `GET /platform/earnings` — commission,
    member discounts given, **NIVASA net earnings** (commission − discounts), vendor earnings, by month, top vendors.

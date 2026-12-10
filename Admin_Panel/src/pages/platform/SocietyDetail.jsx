@@ -83,6 +83,19 @@ function PaymentsConfig({ society, onSaved, readOnly = false }) {
   );
 }
 
+/** ₹50 joining bonus switch: new members of this society get ₹50 in their NIVASA wallet when the society approves them (NIVASA pays). */
+function JoiningBonusConfig({ society, onSaved, readOnly = false }) {
+  const toast = useToast();
+  const on = society.settings?.joiningBonus !== false;
+  const [save, busy] = useAction((enabled) => api.patch(`/platform/societies/${society._id}/joining-bonus`, { enabled }), { toast, success: 'Joining bonus setting saved', onDone: onSaved });
+  return (
+    <div className="space-y-3" data-testid="joining-bonus">
+      <Toggle label="Give new members ₹50 in their wallet" description="Credited once per account when this society approves a new member. Members can use it on shop products and services (not dues or facility bookings). NIVASA pays it; vendors still earn in full." checked={on} disabled={readOnly || busy} onChange={(x) => save(x)} />
+      <p className="text-[11px] text-brand-muted">Turning it off stops new bonuses only. Money already in members’ wallets stays.</p>
+    </div>
+  );
+}
+
 function AddAdminModal({ open, onClose, societyId, onDone }) {
   const toast = useToast();
   const [v, setV] = useState({});
@@ -235,6 +248,9 @@ export default function SocietyDetail() {
                 </Card>
                 <Card title="Online payments">
                   <PaymentsConfig society={s} onSaved={q.reload} readOnly={!manage} />
+                </Card>
+                <Card title="New member wallet bonus">
+                  <JoiningBonusConfig society={s} onSaved={q.reload} readOnly={!manage} />
                 </Card>
               </div>
               <Card className="col-span-12 self-start xl:col-span-4" title="Profile">

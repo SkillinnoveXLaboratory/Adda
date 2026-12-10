@@ -76,7 +76,7 @@ export function MemberPricePreview({ pricePaise, pricing, onQuote }) {
 }
 
 /** Member's booking summary: member price, the discount when applied, what they pay the vendor. */
-export function BookingPriceSummary({ memberPricePaise, discountPaise = 0 }) {
+export function BookingPriceSummary({ memberPricePaise, discountPaise = 0, walletPaise = 0 }) {
   if (!(memberPricePaise > 0)) {
     return (
       <View style={styles.box}>
@@ -90,8 +90,9 @@ export function BookingPriceSummary({ memberPricePaise, discountPaise = 0 }) {
     <View style={styles.box} testID="booking-price-summary">
       <Row label="Service price" value={money(memberPricePaise)} />
       {discountPaise > 0 ? <Row label="NIVASA discount" value={`− ${money(discountPaise)}`} tone={colors.green} /> : null}
+      {walletPaise > 0 ? <Row label="From your wallet" value={`− ${money(walletPaise)}`} tone={colors.green} testID="booking-wallet" /> : null}
       <View style={styles.line} />
-      <Row label="You pay the vendor" value={money(Math.max(0, memberPricePaise - discountPaise))} strong testID="booking-payable" />
+      <Row label="You pay the vendor" value={money(Math.max(0, memberPricePaise - discountPaise - walletPaise))} strong testID="booking-payable" />
     </View>
   );
 }

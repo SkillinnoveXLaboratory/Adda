@@ -8,7 +8,7 @@ import { useToast } from '../../../context/toast';
 import { useAction, useApi } from '../../../hooks/useApi';
 import { api } from '../../../lib/api';
 import { confirm } from '../../../lib/dialog';
-import { formatDateTime, money } from '../../../lib/format';
+import { feeLine, formatDateTime, money } from '../../../lib/format';
 import { colors } from '../../../theme';
 
 const PAYMENT_STATUS = { unpaid: 'Not paid yet', paid: 'Paid', refund_pending: 'Refund in progress', refunded: 'Refunded' };
@@ -182,9 +182,10 @@ function OrderBody({ o, onChanged }) {
         <Money label={`Price ${money(o.memberUnitPaise ?? o.vendorUnitPaise)} × ${o.quantity}`} value={money(o.memberTotalPaise ?? o.vendorTotalPaise)} />
         {o.discountPaise ? <Money label="Member discount (paid by NIVASA)" value={`− ${money(o.discountPaise)}`} tone={colors.green} /> : null}
         {o.deliveryChargePaise ? <Money label="Delivery charge (yours)" value={`+ ${money(o.deliveryChargePaise)}`} /> : null}
+        {o.walletPaise ? <Money label="Member’s wallet (paid by NIVASA)" value={`− ${money(o.walletPaise)}`} tone={colors.green} /> : null}
         <Money label="Customer pays" value={money(o.payablePaise)} strong />
         <View style={styles.line} />
-        <Money label={`NIVASA fee${o.commissionPercent ? ` (${o.commissionPercent}%)` : ''}${o.discountPaise ? ', less the discount NIVASA covers' : ''}`} value={`− ${money((o.commissionPaise || 0) - (o.discountPaise || 0))}`} />
+        <Money label={`NIVASA fee${o.commissionPercent ? ` (${o.commissionPercent}%)` : ''}${o.discountPaise || o.walletPaise ? ', less what NIVASA covers' : ''}`} value={feeLine((o.commissionPaise || 0) - (o.discountPaise || 0) - (o.walletPaise || 0))} />
         <Money label="Your earnings" value={money(o.yourEarningsPaise)} strong tone={colors.green} />
         <View style={styles.line} />
         <KeyValue label="Payment" value={orderPaymentLabel(o)} />
@@ -203,7 +204,8 @@ function OrderBody({ o, onChanged }) {
             <Money label={o.paymentMethod === 'online' ? 'Paid online' : 'Cash received'} value={money(o.settlement.cashPaise)} />
             <Money label="NIVASA fee" value={money(o.settlement.commissionPaise)} />
             {o.settlement.discountPaise ? <Money label="Member discount (paid by NIVASA)" value={`− ${money(o.settlement.discountPaise)}`} tone={colors.green} /> : null}
-            <Money label="NIVASA’s share" value={money(o.settlement.netToPlatformPaise)} />
+            {o.settlement.walletPaise ? <Money label="Member’s wallet (paid by NIVASA)" value={`− ${money(o.settlement.walletPaise)}`} tone={colors.green} /> : null}
+            {o.settlement.platformOwesVendorPaise ? <Money label="NIVASA owes you" value={money(o.settlement.platformOwesVendorPaise)} tone={colors.green} /> : <Money label="NIVASA’s share" value={money(o.settlement.netToPlatformPaise)} />}
             <Money label="You earned" value={money(o.settlement.vendorEarningsPaise)} strong tone={colors.green} />
           </Card>
         </>

@@ -91,7 +91,7 @@ export function AuthProvider({ children, onSessionExpired }) {
     async (result) => {
       await session.save(result);
       await session.setRole(null);
-      await applyProfile({ user: result.user, vendor: result.vendor, memberships: result.memberships, staffRoles: result.staffRoles, needsProfile: result.needsProfile });
+      await applyProfile({ user: result.user, vendor: result.vendor, delivery: result.delivery, wallet: result.wallet, memberships: result.memberships, staffRoles: result.staffRoles, needsProfile: result.needsProfile });
       setStatus('signedIn');
     },
     [applyProfile],
@@ -204,6 +204,8 @@ export function AuthProvider({ children, onSessionExpired }) {
       isVendor,
       accountType: isGate ? null : profile?.user?.accountType || 'member',
       vendor: isVendor ? profile?.vendor || null : null,
+      // Member wallet: balance + the one-time “you got ₹50” popup (null for vendors, delivery partners, gatemen).
+      wallet: isGate || isVendor || isDelivery ? null : profile?.wallet || null,
       pendingMembership: memberships.find((m) => m.status === 'pending') || null,
       signIn,
       register,

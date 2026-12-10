@@ -3,6 +3,8 @@ const inrCompact = new Intl.NumberFormat('en-IN', { style: 'currency', currency:
 
 /** API amounts are integer paise. */
 export const money = (paise) => inr.format((Number(paise) || 0) / 100);
+/** NIVASA's fee line on a vendor's money view: “− ₹x”, or “+ ₹x” when member wallet money NIVASA pays is bigger than its fee. */
+export const feeLine = (paise) => (paise >= 0 ? `− ${money(paise)}` : `+ ${money(-paise)}`);
 export const moneyRound = (paise) => inrCompact.format(Math.round((Number(paise) || 0) / 100));
 export const toPaise = (rupees) => Math.round(Number(String(rupees).replace(/[,\s₹]/g, '')) * 100);
 

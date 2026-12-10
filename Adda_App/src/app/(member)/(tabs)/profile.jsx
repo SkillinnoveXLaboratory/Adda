@@ -7,10 +7,11 @@ import { BRAND } from '../../../components/Logo';
 import { useAuth } from '../../../context/auth';
 import { API_URL } from '../../../lib/config';
 import { confirm, notify } from '../../../lib/dialog';
-import { titleCase } from '../../../lib/format';
+import { money, titleCase } from '../../../lib/format';
 import { colors } from '../../../theme';
 
 const OPTIONS = [
+  ['My Wallet', 'wallet-outline', '/wallet'],
   ['My Service Bookings', 'calendar-number-outline', '/service-bookings'],
   ['My Orders', 'cube-outline', '/my-orders'],
   ['My Listings', 'pricetags-outline', '/my-listings'],
@@ -24,20 +25,25 @@ const OPTIONS = [
   ['Change Password', 'lock-closed-outline', '/change-password'],
 ];
 
-function MenuRow({ icon, label, onPress, danger, last }) {
+function MenuRow({ icon, label, onPress, danger, last, value }) {
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} style={({ pressed }) => [styles.row, !last && styles.rowLine, pressed && { backgroundColor: danger ? '#fef2f2' : '#f8fafc' }]}>
       <Ionicons name={icon} size={19} color={danger ? '#dc2626' : '#475569'} />
       <T weight="semibold" size={13} color={danger ? '#dc2626' : '#334155'} style={{ flex: 1 }}>
         {label}
       </T>
+      {value ? (
+        <T weight="bold" size={12.5} color={colors.green}>
+          {value}
+        </T>
+      ) : null}
       <Ionicons name="chevron-forward" size={16} color={danger ? '#dc2626' : '#94a3b8'} />
     </Pressable>
   );
 }
 
 export default function Profile() {
-  const { user, activeMembership: m, signOut } = useAuth();
+  const { user, activeMembership: m, signOut, wallet } = useAuth();
 
   const logout = async () => {
     const ok = await confirm({ title: 'Log out?', message: user?.email ? 'You will need your email and password to sign in again.' : 'Your account has no email yet. Add one in Edit profile first — NIVASA signs in with email and password.', confirmText: 'Log out', destructive: true });
@@ -86,7 +92,7 @@ export default function Profile() {
 
       <View style={styles.menu}>
         {OPTIONS.map(([label, icon, href]) => (
-          <MenuRow key={label} icon={icon} label={label} onPress={() => router.push(href)} />
+          <MenuRow key={label} icon={icon} label={label} value={href === '/wallet' && wallet ? money(wallet.balancePaise) : null} onPress={() => router.push(href)} />
         ))}
         <MenuRow icon="help-circle-outline" label="Help & Support" onPress={() => notify('Help & support', 'For bills, approvals or account access, contact your society office. For app issues, email support@skillinnovex.in.')} />
         <MenuRow icon="log-out-outline" label="Logout" danger last onPress={logout} />

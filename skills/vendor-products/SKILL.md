@@ -32,7 +32,7 @@ Contract: `docs/backend/API.md` → "Products & orders". Pricing rules are the s
    `confirmed` (inclusive). Vendor cancel needs a reason. Cancel restores stock; online-paid → refund
    (`skills/cashfree-payments`). Each step is in `timeline` (status, note, at) — the member's tracking view.
 6. **Settlement** — COD: recorded at `delivered` (cash = payable). Online: at payment. Same fields/formula as
-   services: commission, discount, `netToPlatform = commission − discount`, `vendorEarnings = cash − net`.
+   services: commission, discount, `netToPlatform = commission − discount − wallet` (skills/member-wallet), `vendorEarnings = cash − net`.
    Earnings (vendor + platform) include products (`breakdown.services|products`).
 7. Notifications: vendor "New order"; member on each status change; type `order`.
 

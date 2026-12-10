@@ -15,6 +15,7 @@ Before changing anything in this repository:
 | App sign-in email code (OTP), resend, forgot password by email | **`email-otp-auth`** |
 | Vendor delivery partners, assigning orders, delivery code, partner wallet + withdrawals | **`delivery-partners`** |
 | Member home / vendor dashboard banners, Master Admin → App banners | **`app-banners`** |
+| Member wallet, ₹50 joining bonus + popup, “Use my wallet” at checkout, per-society bonus switch | **`member-wallet`** (`npm run wallet-check`) |
 | Master Admin "Add vendor", admin-entered KYC + documents, sub-admin Activity | **`admin-vendor-onboarding`** (SMART CHECK + `node scripts/vendor-onboarding-check.mjs`) |
 | Gate security (gatemen, guests, notes) — app + SocialPanel | **`gate-security`** (+ `skills/gate-security/DRY_CHECK.md`) |
 | Latitude/longitude, address search, maps, near-me | **`location-maps`** |

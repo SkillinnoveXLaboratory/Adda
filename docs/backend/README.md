@@ -41,7 +41,7 @@ PowerShell: `$env:MONGODB_URI="mongodb://127.0.0.1:27027/?replicaSet=rs0"; npm r
 | `STORAGE_LOCAL_DIR`, `STORAGE_SECRET`, `MAX_UPLOAD_MB` | – | Local disk storage; mount a persistent volume |
 | `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | optional (preferred) | Email through the Resend API; From must use a domain verified in Resend. Used before SMTP when set |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | optional | Email through SMTP when Resend isn't set. Without any email the panel shows one-time links to share manually and app codes say email isn't set up |
-| `LOGIN_EMAIL_OTP` | optional | `true` = app sign-in needs the emailed 6-digit code; production refuses to start without email |
+| `LOGIN_EMAIL_OTP` | optional | Not set = the emailed 6-digit sign-in code is ON whenever email is set up; `false` turns it off; `true` without email refuses to start in production |
 | `EXPO_ACCESS_TOKEN` | optional | Expo push security |
 | `JOBS_ENABLED` | – | Scheduler on/off |
 

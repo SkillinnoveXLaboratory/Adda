@@ -3,6 +3,7 @@ import { Pressable, ScrollView, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { BookingPriceSummary, DiscountOffer } from '../../../components/Pricing';
+import { WalletOption, walletSplit } from '../../../components/Wallet';
 import { AsyncView, Button, Card, DetailHeader, Field, Hint, LoadingList, Screen, SectionTitle, T } from '../../../components/ui';
 import { useAuth } from '../../../context/auth';
 import { useToast } from '../../../context/toast';
@@ -28,7 +29,7 @@ export default function BookService() {
 }
 
 function BookingForm({ offer }) {
-  const { activeMembership: m, isVendor } = useAuth();
+  const { activeMembership: m, isVendor, wallet, refreshProfile } = useAuth();
   const toast = useToast();
   const days = useMemo(() => Array.from({ length: 14 }, (_, i) => istDay(i)), []);
   const defaultAddress = m ? [m.flat?.number ? `Flat ${m.flat.number}` : null, m.building?.name, m.society?.name, m.society?.city].filter(Boolean).join(', ') : '';
@@ -44,6 +45,11 @@ function BookingForm({ offer }) {
   // "Apply discount" on the service page opens this form with ?discount=1.
   const params = useLocalSearchParams();
   const [discount, setDiscount] = useState(params.discount === '1' && canDiscount);
+  // Wallet only on fixed-price services (the server refuses it on “price on request”).
+  const walletBalance = wallet?.balancePaise || 0;
+  const [useWallet, setUseWallet] = useState(false);
+  const beforeWallet = memberPrice > 0 ? memberPrice - (discount ? pricing.discountPaise : 0) : 0;
+  const walletUsed = useWallet && memberPrice > 0 ? walletSplit(walletBalance, beforeWallet).used : 0;
 
   const [submit, busy] = useAction(async () => {
     const e = {};
@@ -52,12 +58,17 @@ function BookingForm({ offer }) {
     setErrors(e);
     if (Object.keys(e).length) return;
     try {
-      await api(`/service-offers/${offer._id}/bookings`, { method: 'POST', body: { preferredDate: date, ...(time && { preferredTime: time }), address: address.trim(), ...(note.trim() && { note: note.trim() }), ...(discount && { applyDiscount: true }) } });
-      toast.success(discount ? `Booking sent with your ${money(pricing.discountPaise)} discount. The vendor will confirm it.` : 'Booking sent. The vendor will confirm it.');
+      await api(`/service-offers/${offer._id}/bookings`, { method: 'POST', body: { preferredDate: date, ...(time && { preferredTime: time }), address: address.trim(), ...(note.trim() && { note: note.trim() }), ...(discount && { applyDiscount: true }), ...(walletUsed > 0 && { useWallet: true }) } });
+      if (walletUsed > 0) refreshProfile().catch(() => {});
+      toast.success(walletUsed > 0 ? `Booking sent · ${money(walletUsed)} from your wallet. The vendor will confirm it.` : discount ? `Booking sent with your ${money(pricing.discountPaise)} discount. The vendor will confirm it.` : 'Booking sent. The vendor will confirm it.');
       router.replace('/service-bookings');
     } catch (err) {
       // The vendor may have changed their rates since this screen loaded: drop the discount and say why.
       if (err.code === 'NO_DISCOUNT') setDiscount(false);
+      if (err.code === 'WALLET_EMPTY' || err.code === 'WALLET_NOT_ALLOWED') {
+        setUseWallet(false);
+        refreshProfile().catch(() => {});
+      }
       toast.error(err.message);
     }
   });
@@ -80,7 +91,8 @@ function BookingForm({ offer }) {
         <>
           <SectionTitle title="Price" />
           {canDiscount ? <DiscountOffer pricing={pricing} applied={discount} onToggle={() => setDiscount((d) => !d)} /> : null}
-          <BookingPriceSummary memberPricePaise={memberPrice} discountPaise={discount ? pricing.discountPaise : 0} />
+          {walletBalance > 0 && !isVendor ? <WalletOption balancePaise={walletBalance} payablePaise={beforeWallet} applied={useWallet} onToggle={() => setUseWallet((x) => !x)} /> : null}
+          <BookingPriceSummary memberPricePaise={memberPrice} discountPaise={discount ? pricing.discountPaise : 0} walletPaise={walletUsed} />
         </>
       ) : null}
 
