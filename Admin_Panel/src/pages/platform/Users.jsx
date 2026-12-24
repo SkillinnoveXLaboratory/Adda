@@ -26,7 +26,7 @@ export default function Users() {
     success: () => (act.to === 'disabled' ? `${act.u.name || 'User'} disabled and signed out everywhere` : `${act.u.name || 'User'} re-enabled`),
     onDone: () => (setAct(null), list.reload()),
   });
-  const reasonFor = (u) => (u._id === me?._id ? 'You can’t change your own account' : u.platformRole === 'super_admin' ? 'Super admin accounts are managed from the server console' : u.platformRole === 'sub_admin' ? (isOwner ? 'Sub-admins are managed on the Sub-admins page' : 'Sub-admins are managed by the platform owner') : u.status === 'pending_setup' ? 'This account hasn’t completed setup yet' : null);
+  const reasonFor = (u) => (u._id === me?._id ? 'You can’t change your own account' : u.platformRole === 'super_admin' ? 'Super admin accounts are managed from the server console' : u.platformRole === 'sub_admin' ? (isOwner ? 'Partners are managed on the Partners page' : 'Partners are managed by the platform owner') : u.status === 'pending_setup' ? 'This account hasn’t completed setup yet' : null);
   const columns = [
     { key: 'name', header: 'User', render: (u) => <div className="flex items-center gap-3"><Avatar name={u.name || u.email || u.phone} size="sm" /><div className="min-w-0"><Link to={`/admin/members/${u._id}`} className="link block truncate">{u.name || 'Unnamed'}</Link><p className="truncate text-[11px] text-gray-400">{u.email || '—'}</p></div></div> },
     {
@@ -42,7 +42,7 @@ export default function Users() {
         ),
     },
     { key: 'phone', header: 'Mobile', render: (u) => formatPhone(u.phone) },
-    { key: 'role', header: 'Role', render: (u) => <Badge tone={u.platformRole === 'super_admin' ? 'purple' : u.platformRole === 'sub_admin' ? 'info' : 'neutral'}>{u.platformRole === 'super_admin' ? 'Super admin' : u.platformRole === 'sub_admin' ? 'Sub-admin' : 'User'}</Badge> },
+    { key: 'role', header: 'Role', render: (u) => <Badge tone={u.platformRole === 'super_admin' ? 'purple' : u.platformRole === 'sub_admin' ? 'info' : 'neutral'}>{u.platformRole === 'super_admin' ? 'Super admin' : u.platformRole === 'sub_admin' ? 'Partner' : 'User'}</Badge> },
     { key: 'city', header: 'City', render: (u) => u.city || '—' },
     { key: 'joined', header: 'Joined', render: (u) => formatDate(u.createdAt) },
     { key: 'last', header: 'Last sign-in', render: (u) => (u.lastLoginAt ? formatRelative(u.lastLoginAt) : <span className="text-gray-300">—</span>) },
@@ -79,7 +79,7 @@ export default function Users() {
             <option value="">All roles</option>
             <option value="user">Users</option>
             <option value="super_admin">Super admins</option>
-            <option value="sub_admin">Sub-admins</option>
+            <option value="sub_admin">Partners</option>
           </Select>
         </Toolbar>
         <DataTable testId="users-table" columns={columns} rows={list.data?.items} loading={list.loading} error={list.error} onRetry={list.reload} dim={list.reloading} empty={<EmptyState compact icon="fa-solid fa-users" title={q || status || role || accountType ? 'No users match' : 'No users yet'} />} />

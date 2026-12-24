@@ -4,6 +4,12 @@ import { colors, shadow } from '../theme';
 import { T } from './Text';
 import { NIcon } from './NivasaIcons';
 
+/**
+ * Tile labels on narrow phones with a large system font: up to 2 lines, the box grows instead of clipping, a word that
+ * still doesn't fit shrinks a little (never broken mid-word), and font scaling is capped a bit lower than body text.
+ */
+const FIT = { numberOfLines: 2, adjustsFontSizeToFit: true, minimumFontScale: 0.75, maxFontSizeMultiplier: 1.2, textBreakStrategy: 'simple' };
+
 const TONES = { blue: colors.tileBlue, amber: colors.tileAmber, green: colors.tileGreen, purple: colors.tilePurple, rose: colors.tileRose, slate: colors.tileSlate, gold: [colors.goldLight, colors.goldDark] };
 
 /**
@@ -22,7 +28,7 @@ export function ModuleCard({ icon, nicon, label, caption, tone = 'blue', onPress
           <Ionicons name={icon} size={21} color={fg} />
         </View>
       )}
-      <T weight="bold" size={12} color={colors.navy} style={{ textAlign: 'center', lineHeight: 15 }} numberOfLines={2}>
+      <T weight="bold" size={12} color={colors.navy} style={{ textAlign: 'center', lineHeight: 15 }} {...FIT}>
         {label}
       </T>
       {caption ? (
@@ -48,8 +54,8 @@ export function GridTile({ icon, nicon, label, tone = 'slate', onPress, badge, t
           <Ionicons name={icon} size={19} color={fg} />
         </View>
       )}
-      <View style={{ height: 28, justifyContent: 'center', alignSelf: 'stretch' }}>
-        <T weight="bold" size={11} color={colors.navy} style={{ textAlign: 'center', lineHeight: 14 }} numberOfLines={2}>
+      <View style={styles.tileLabel}>
+        <T weight="bold" size={11} color={colors.navy} style={{ textAlign: 'center', lineHeight: 14 }} {...FIT}>
           {label}
         </T>
       </View>
@@ -85,6 +91,7 @@ const styles = StyleSheet.create({
   tileNicon: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
   moduleIcon: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
   tile: { flex: 1, backgroundColor: colors.white, borderRadius: 16, borderWidth: 1, borderColor: colors.border, paddingVertical: 12, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 96, ...shadow.card },
+  tileLabel: { minHeight: 30, justifyContent: 'center', alignSelf: 'stretch' },
   tileIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   badge: { position: 'absolute', top: 6, right: 6, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, backgroundColor: '#ef4444', alignItems: 'center', justifyContent: 'center' },
   pressed: { borderColor: colors.gold, transform: [{ scale: 0.98 }] },

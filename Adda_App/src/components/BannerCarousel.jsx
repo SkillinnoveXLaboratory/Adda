@@ -5,16 +5,24 @@ import { colors, shadow } from '../theme';
 
 const FALLBACK = require('../../assets/images/banner.jpg');
 const ROTATE_MS = 5000;
+const DEFAULT_RATIO = 2.5; // 5:2, the recommended 1000 × 400 banner
 
 /**
  * Dashboard banner (skills/app-banners): images from Master Admin → App banners for this account's screen
  * (GET /banners — members get member banners, vendors vendor banners). Swipeable, auto-advances every 5 s, dots.
  * No text or button on top. With no banners (or offline) it shows the plain building photo.
+ * Size comes from Master Admin → Banners → Display: shape (width : height) and full width (edge to edge, no corners).
+ * `bleed` = the screen's side padding, removed when full width is on.
  */
-export function BannerCarousel({ height = 144, testID }) {
+export function BannerCarousel({ testID, bleed = 16 }) {
   const banners = useApi('/banners');
   const items = banners.data?.items || [];
+  const display = banners.data?.display;
+  const ratio = display?.aspectRatio > 0 ? display.aspectRatio : DEFAULT_RATIO;
+  const full = !!display?.fullWidth;
   const [width, setWidth] = useState(0);
+  const height = width ? Math.round(width / ratio) : undefined;
+  const frame = [styles.wrap, { aspectRatio: ratio }, full && { marginHorizontal: -bleed, borderRadius: 0 }];
   const [index, setIndex] = useState(0);
   const ref = useRef(null);
   const touching = useRef(false);
@@ -34,15 +42,15 @@ export function BannerCarousel({ height = 144, testID }) {
 
   if (!items.length) {
     return (
-      <View style={[styles.wrap, { height }]} testID={testID} accessibilityRole="image" accessibilityLabel="NIVASA">
+      <View style={frame} testID={testID} accessibilityRole="image" accessibilityLabel="NIVASA">
         <Image source={FALLBACK} style={styles.img} resizeMode="cover" accessibilityIgnoresInvertColors />
       </View>
     );
   }
 
   return (
-    <View style={[styles.wrap, { height }]} onLayout={(e) => setWidth(Math.round(e.nativeEvent.layout.width))} testID={testID}>
-      {width ? (
+    <View style={frame} onLayout={(e) => setWidth(Math.round(e.nativeEvent.layout.width))} testID={testID}>
+      {width && height ? (
         <ScrollView
           ref={ref}
           horizontal

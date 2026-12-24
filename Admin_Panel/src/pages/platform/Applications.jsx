@@ -11,6 +11,8 @@ import { LocationInfo } from '../../components/LocationInfo.jsx';
 import { useToast } from '../../components/Toast.jsx';
 import { useCounts } from '../../layout/Portals.jsx';
 import { useAuth } from '../../lib/auth.jsx';
+import { adminRoleLabel } from '../../lib/vendorOnboarding.js';
+import { hasPropertyDetails, propertyRows } from '../../lib/propertyDetails.js';
 
 const TABS = [
   { value: '', label: 'Needs review', icon: 'fa-regular fa-clock' },
@@ -66,7 +68,7 @@ function ApprovedModal({ result, onClose }) {
 
 function ApplicationDrawer({ id, onClose, onChanged }) {
   const toast = useToast();
-  const { canManage } = useAuth();
+  const { canManage, user, isOwner } = useAuth();
   const q = useQuery(() => (id ? api.get(`/platform/society-registrations/${id}`) : Promise.resolve(null)), [id]);
   const [modal, setModal] = useState(null);
   const [approved, setApproved] = useState(null);
@@ -76,6 +78,8 @@ function ApplicationDrawer({ id, onClose, onChanged }) {
   const [approve, approving] = useAction((note) => api.post(`/platform/society-registrations/${id}/approve`, note ? { reason: note } : {}), { toast, success: 'Society approved and created', onDone: (res) => (setModal(null), setApproved(res), after()) });
   const [reject, rejecting] = useAction((reason) => api.post(`/platform/society-registrations/${id}/reject`, { reason }), { toast, success: 'Application rejected', onDone: () => (setModal(null), after()) });
   const pending = r && ['submitted', 'under_review'].includes(r.status);
+  // A Partner can't decide on a society they added (server: 403 OWN_APPLICATION); the owner can.
+  const ownApplication = Boolean(r?.submittedBy?._id && user?._id && String(r.submittedBy._id) === String(user._id) && !isOwner);
   return (
     <>
       <Drawer
@@ -86,7 +90,8 @@ function ApplicationDrawer({ id, onClose, onChanged }) {
         width="max-w-2xl"
         footer={
           pending &&
-          canManage('applications') && (
+          canManage('applications') &&
+          !ownApplication && (
             <>
               {r.status === 'submitted' && (
                 <Button variant="outline" icon="fa-regular fa-eye" onClick={() => setModal('review')} data-testid="app-review">
@@ -115,14 +120,28 @@ function ApplicationDrawer({ id, onClose, onChanged }) {
             <div className="flex flex-wrap items-center gap-2">
               <Badge status={r.status} />
               {r.reviewedBy?.name && <span className="text-[11px] text-gray-400">Reviewer: {r.reviewedBy.name}</span>}
+              {r.submittedBy?.name ? (
+                <span className="text-[11px] text-gray-400" data-testid="application-added-by">
+                  <Icon name="fa-solid fa-user-pen" className="mr-1" />
+                  Added by {r.submittedBy.name} ({adminRoleLabel(r.submittedBy.platformRole)})
+                </span>
+              ) : (
+                r.source === 'platform' && <span className="text-[11px] text-gray-400">Added from Master Admin</span>
+              )}
             </div>
+            {pending && ownApplication && canManage('applications') && (
+              <div data-testid="application-own">
+                <Alert tone="info" title="You added this society">
+                  Someone else — the owner or another Partner — has to approve or reject it.
+                </Alert>
+              </div>
+            )}
             {r.status === 'rejected' && r.decisionReason && <Alert tone="danger" title="Rejection reason">{r.decisionReason}</Alert>}
             <section>
               <p className="card-title mb-3">Society</p>
               <KeyValue
                 items={[
                   ['Name', r.societyName],
-                  ['Units', r.totalUnits ? formatNumber(r.totalUnits) : '—'],
                   ['Phone', formatPhone(r.phone)],
                   ['Email', r.email],
                   ['Address', [r.addressLine, r.area].filter(Boolean).join(', ')],
@@ -130,6 +149,30 @@ function ApplicationDrawer({ id, onClose, onChanged }) {
                   ['Map location', <LocationInfo key="loc" location={r.location} empty="Not given on the form" testId="application-location" />],
                 ]}
               />
+            </section>
+            <section data-testid="application-property">
+              <p className="card-title mb-3">Property</p>
+              {hasPropertyDetails(r) ? (
+                <KeyValue items={propertyRows(r, formatPhone).map(([k, val]) => [k, val || '—'])} />
+              ) : (
+                <>
+                  <KeyValue items={[['Total flats / plots', r.totalUnits ? formatNumber(r.totalUnits) : '—']]} />
+                  <p className="mt-2 rounded-xl bg-brand-bg px-4 py-3 text-xs text-brand-muted">This application was sent before property details were asked for.</p>
+                </>
+              )}
+              <div className="mt-3">
+                <p className="mb-1.5 text-[11px] font-semibold text-gray-500">Sanctioned layout plan</p>
+                {r.layoutPlan?.url ? (
+                  <a href={mediaHref(r.layoutPlan.url)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-3 rounded-xl border border-gray-100 px-4 py-3 hover:border-brand/40 hover:bg-brand-light/30" data-testid="application-layout-plan">
+                    <Icon name={r.layoutPlan.mimeType === 'application/pdf' ? 'fa-regular fa-file-pdf text-rose-400' : 'fa-regular fa-file-image text-brand'} className="text-lg" />
+                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-gray-700">{r.layoutPlan.originalName || 'Layout plan'}</span>
+                    <span className="text-[11px] text-gray-400">{formatBytes(r.layoutPlan.size)}</span>
+                    <Icon name="fa-solid fa-arrow-up-right-from-square" className="text-[10px] text-gray-400" />
+                  </a>
+                ) : (
+                  <p className="rounded-xl bg-brand-bg px-4 py-3 text-xs text-brand-muted">No layout plan was uploaded.</p>
+                )}
+              </div>
             </section>
             <section>
               <p className="card-title mb-3">Representative (first admin)</p>
@@ -191,7 +234,7 @@ export default function Applications() {
     { key: 'ref', header: 'Reference', render: (r) => <span className="font-mono text-[11px] font-semibold text-brand">{r.referenceCode}</span> },
     { key: 'name', header: 'Society', render: (r) => <div><p className="font-semibold text-gray-700">{r.societyName}</p><p className="text-[11px] text-gray-400">{[r.city, r.state].filter(Boolean).join(', ')}</p></div> },
     { key: 'rep', header: 'Representative', render: (r) => <div><p className="font-medium text-gray-700">{r.representative?.name}</p><p className="text-[11px] text-gray-400">{r.representative?.email}</p></div> },
-    { key: 'units', header: 'Units', align: 'right', render: (r) => (r.totalUnits ? formatNumber(r.totalUnits) : '—') },
+    { key: 'units', header: 'Flats / plots', align: 'right', render: (r) => (r.totalUnits ? formatNumber(r.totalUnits) : '—') },
     { key: 'docs', header: 'Docs', align: 'center', render: (r) => (r.documents?.length ? <span className="text-xs font-semibold text-gray-700"><Icon name="fa-solid fa-paperclip" className="mr-1 text-gray-400" />{r.documents.length}</span> : <span className="text-gray-300">0</span>) },
     { key: 'when', header: 'Submitted', render: (r) => <span title={formatDateTime(r.submittedAt || r.createdAt)}>{formatRelative(r.submittedAt || r.createdAt)}</span> },
     { key: 'status', header: 'Status', render: (r) => <Badge status={r.status} /> },

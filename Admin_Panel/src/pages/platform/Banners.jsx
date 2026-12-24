@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api.js';
 import { useAuth } from '../../lib/auth.jsx';
 import { useAction, useQuery } from '../../lib/hooks.js';
@@ -14,9 +14,72 @@ const AUDIENCES = [
   { value: 'vendor', label: 'Vendor dashboard', icon: 'fa-solid fa-store' },
 ];
 const MAX_MB = 5;
+/** Recommended upload size for a shape: 1200 px wide. */
+const bestSize = (ratio) => `${1200} × ${Math.round(1200 / ratio)} px`;
+
+/**
+ * How big the banner is in the app for this screen: shape (width : height) and full width (edge to edge, no rounded
+ * corners). Preview = a phone-width frame with the first banner.
+ */
+function DisplayCard({ audience, display, shapes, sample, manage, onSaved }) {
+  const toast = useToast();
+  const [v, setV] = useState(display);
+  useEffect(() => setV(display), [display]);
+  const [save, saving] = useAction(() => api.put(`/platform/banners/display/${audience}`, { shape: v.shape, fullWidth: v.fullWidth }), { toast, success: 'Banner size saved — the app uses it the next time the screen opens', onDone: onSaved });
+  const shape = shapes.find((x) => x.key === v.shape) || shapes[0];
+  const changed = v.shape !== display.shape || v.fullWidth !== display.fullWidth;
+  return (
+    <Card title="Banner size in the app" className="mb-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1fr_260px]" data-testid="banner-display">
+        <div className="space-y-4">
+          <div>
+            <p className="mb-2 text-xs font-semibold text-gray-700">Shape (width : height)</p>
+            <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Banner shape">
+              {shapes.map((x) => (
+                <button
+                  key={x.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={v.shape === x.key}
+                  disabled={!manage}
+                  onClick={() => setV({ ...v, shape: x.key })}
+                  className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${v.shape === x.key ? 'border-brand bg-brand/10 text-brand' : 'border-gray-200 text-gray-600 hover:border-gray-300'}`}
+                  data-testid={`banner-shape-${x.key}`}
+                >
+                  {x.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-[11px] text-gray-500">Lower number = taller banner. Upload images at about {bestSize(shape.aspectRatio)} so nothing important is cropped.</p>
+          </div>
+          <Toggle checked={v.fullWidth} disabled={!manage} onChange={(x) => setV({ ...v, fullWidth: x })} name="fullWidth" label="Full screen width" description="Edge to edge with square corners, instead of a rounded card with space on both sides." />
+          {manage && (
+            <div className="flex justify-end">
+              <Button icon="fa-regular fa-floppy-disk" loading={saving} disabledReason={changed ? null : 'Nothing changed'} onClick={save} data-testid="banner-display-save">
+                Save size
+              </Button>
+            </div>
+          )}
+        </div>
+        <div className="mx-auto w-[240px] rounded-[22px] border-4 border-gray-800 bg-slate-100 py-3" aria-label="Preview">
+          <div className={v.fullWidth ? '' : 'px-3'}>
+            <div className={`w-full overflow-hidden bg-slate-700 ${v.fullWidth ? '' : 'rounded-lg'}`} style={{ aspectRatio: shape.aspectRatio }}>
+              {sample ? <img src={sample} alt="" className="h-full w-full object-cover" /> : null}
+            </div>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2 px-3">
+            <div className="h-10 rounded-md bg-white" />
+            <div className="h-10 rounded-md bg-white" />
+          </div>
+          <p className="mt-2 text-center text-[10px] text-gray-400">Preview</p>
+        </div>
+      </div>
+    </Card>
+  );
+}
 
 /** Upload one banner image, then save it with an optional title (alt text — never drawn on the image). */
-function AddBannerModal({ audience, onClose, onSaved }) {
+function AddBannerModal({ audience, ratio = 2.5, onClose, onSaved }) {
   const toast = useToast();
   const fileRef = useRef(null);
   const [media, setMedia] = useState(null);
@@ -59,7 +122,7 @@ function AddBannerModal({ audience, onClose, onSaved }) {
       busy={saving}
       icon="fa-regular fa-image"
       title={`Add a banner · ${AUDIENCES.find((a) => a.value === audience)?.label}`}
-      subtitle="JPG, PNG or WebP up to 5 MB. Best size 1000 × 400 px (5 : 2) — wider images are cropped at the sides."
+      subtitle={`JPG, PNG or WebP up to 5 MB. Best size ${bestSize(ratio)} for the shape chosen for this screen — other sizes are cropped to fit.`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={saving}>
@@ -75,7 +138,8 @@ function AddBannerModal({ audience, onClose, onSaved }) {
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
-          className="relative flex aspect-[5/2] w-full items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-gray-200 bg-gray-50 text-gray-400 transition-colors hover:border-brand hover:text-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+          style={{ aspectRatio: ratio }}
+          className="relative flex w-full items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-gray-200 bg-gray-50 text-gray-400 transition-colors hover:border-brand hover:text-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
           aria-label={media ? 'Replace the banner image' : 'Choose a banner image'}
         >
           {media?.url ? <img src={media.url} alt="" className="h-full w-full object-cover" /> : null}
@@ -139,17 +203,24 @@ export default function Banners() {
       <QueryState query={q} skeleton={<PageSkeleton rows={3} />}>
         {(d) => {
           const items = d[audience];
+          const ratio = d.display?.[audience]?.aspectRatio || 2.5;
+          const displayCard = d.display ? <DisplayCard audience={audience} display={d.display[audience]} shapes={d.shapes} sample={items.find((b) => b.active)?.imageUrl || items[0]?.imageUrl} manage={manage} onSaved={q.reload} /> : null;
           if (!items.length)
             return (
+              <>
+              {displayCard}
               <Card>
                 <EmptyState icon="fa-regular fa-images" title="No banners yet" message={`The app shows the plain building photo on the ${audience === 'member' ? 'member home' : 'vendor dashboard'} until you add one.`} action={manage && <Button icon="fa-solid fa-plus" onClick={() => setAdding(true)}>Add banner</Button>} />
               </Card>
+              </>
             );
           return (
+            <>
+            {displayCard}
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2 2xl:grid-cols-3" data-testid="banner-list">
               {items.map((b, i) => (
                 <Card key={b._id} padded={false} className={b.active ? '' : 'opacity-70'}>
-                  <div className="relative aspect-[5/2] w-full overflow-hidden rounded-t-xl bg-gray-100">
+                  <div className="relative w-full overflow-hidden rounded-t-xl bg-gray-100" style={{ aspectRatio: ratio }}>
                     {b.imageUrl ? <img src={b.imageUrl} alt={b.title || 'Banner'} className="h-full w-full object-cover" loading="lazy" /> : null}
                     <span className="absolute left-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold text-gray-700 shadow">#{i + 1}</span>
                   </div>
@@ -181,6 +252,7 @@ export default function Banners() {
                 </Card>
               ))}
             </div>
+            </>
           );
         }}
       </QueryState>
@@ -189,7 +261,7 @@ export default function Banners() {
           You can see the banners. Adding, ordering or deleting them needs the “App banners · manage” permission.
         </Alert>
       )}
-      {adding && <AddBannerModal audience={audience} onClose={() => setAdding(false)} onSaved={() => (setAdding(false), q.reload())} />}
+      {adding && <AddBannerModal audience={audience} ratio={q.data?.display?.[audience]?.aspectRatio} onClose={() => setAdding(false)} onSaved={() => (setAdding(false), q.reload())} />}
       <ConfirmDialog open={Boolean(deleting)} onClose={() => setDeleting(null)} onConfirm={() => remove(deleting._id)} busy={removing} title="Delete banner" confirmLabel="Delete" message="It disappears from the app straight away. This can’t be undone — you can upload the image again later." />
     </div>
   );

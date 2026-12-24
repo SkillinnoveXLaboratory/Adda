@@ -6,11 +6,12 @@ import { cx, Icon } from './ui.jsx';
 const isBlob = (u) => typeof u === 'string' && u.startsWith('blob:');
 
 /**
- * One file slot for admin vendor uploads (POST /platform/vendors/uploads, purpose kyc | vendor_logo).
+ * One file slot for admin uploads (default POST /platform/vendors/uploads, purpose kyc | vendor_logo; `endpoint` for others,
+ * e.g. /platform/society-registrations/uploads).
  * value = { _id, name, mimeType, preview?, sig? } | null. Shows a thumbnail (image) or PDF tile, Replace and Remove.
  * The thumbnail is a local object URL of the chosen file (private KYC files are never re-fetched for it).
  */
-export function UploadTile({ label, value, onChange, purpose, allowPdf = true, error, testId, name, onBusyChange, disabled }) {
+export function UploadTile({ label, value, onChange, purpose, allowPdf = true, error, testId, name, onBusyChange, disabled, endpoint = '/platform/vendors/uploads' }) {
   const inputRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState(null);
@@ -33,7 +34,7 @@ export function UploadTile({ label, value, onChange, purpose, allowPdf = true, e
     setBusy(true);
     onBusyChange?.(true);
     try {
-      const media = await api.upload('/platform/vendors/uploads', file, { purpose });
+      const media = await api.upload(endpoint, file, purpose ? { purpose } : {});
       const pdf = (media.mimeType || file.type) === 'application/pdf';
       replace({ _id: media._id, name: file.name, mimeType: media.mimeType || file.type, preview: pdf ? null : URL.createObjectURL(file), sig: `${file.name}:${file.size}:${file.lastModified}` });
     } catch (err) {

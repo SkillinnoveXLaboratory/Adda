@@ -126,7 +126,8 @@ const SESSION_ENDING_CODES = new Set(['SESSION_INVALID', 'ACCOUNT_DISABLED', 'TO
  * JSON API request. Options: method, body (object or FormData), auth (default true), query (object).
  * Throws ApiError with the server's code/message.
  */
-export async function api(path, { method = 'GET', body, auth = true, query, retry = true, timeoutMs } = {}) {
+/** `reason` (Partner screens) is sent as X-Action-Reason — the audit reason some /platform writes require. */
+export async function api(path, { method = 'GET', body, auth = true, query, retry = true, timeoutMs, reason } = {}) {
   let url = `${API_BASE}${path}`;
   if (query) {
     const qs = Object.entries(query)
@@ -140,6 +141,7 @@ export async function api(path, { method = 'GET', body, auth = true, query, retr
   if (body && !isForm) headers['Content-Type'] = 'application/json';
   if (auth) Object.assign(headers, session.authHeader());
   if (auth && societyId) headers['X-Society-Id'] = societyId;
+  if (reason) headers['X-Action-Reason'] = encodeURIComponent(reason);
 
   const res = await rawFetch(url, { method, headers, body: body ? (isForm ? body : JSON.stringify(body)) : undefined }, timeoutMs);
   if (res.status === 401 && auth && retry) {
@@ -152,7 +154,7 @@ export async function api(path, { method = 'GET', body, auth = true, query, retr
         await endSession(err?.code);
         throw err instanceof ApiError ? new ApiError(401, 'SESSION_INVALID', 'Your session has ended. Please sign in again.') : err;
       }
-      return api(path, { method, body, auth, query, retry: false, timeoutMs });
+      return api(path, { method, body, auth, query, retry: false, timeoutMs, reason });
     }
     // Only end a session that still exists — a late response after a deliberate logout must not show "session ended".
     if (SESSION_ENDING_CODES.has(code) && refreshToken) {

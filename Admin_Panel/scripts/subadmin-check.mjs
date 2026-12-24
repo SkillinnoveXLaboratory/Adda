@@ -6,6 +6,8 @@
  *  2. Owner creates / edits / disables sub-admins; validation and owner-only rules.
  *  3. Permission matrix: for every area, a sub-admin with only `area.view` can read that area and nothing else,
  *     can't use its write route; with `area.manage` the write route passes the guard.
+ *  6. Add society (onboarding): property details + layout plan, sent for approval; a Partner can't approve their own.
+ *  5. Partner app sign-in (POST /auth/partner/login) and banner size (PUT /platform/banners/display/:audience).
  *  4. Badges filtered, society workspace read vs write, changes apply without re-login, disable revokes the
  *     session, password reset, sub-admins protected from the Accounts page, audit trail.
  *
@@ -94,7 +96,15 @@ const AREAS = {
   announcements: { read: ['GET', '/platform/announcements'], write: ['POST', `/platform/announcements/${FAKE}/archive`] },
   settings: { read: ['GET', '/platform/settings'], write: ['PUT', '/platform/settings/support.email', {}] },
   banners: { read: ['GET', '/platform/banners'], write: ['POST', '/platform/banners', {}] },
+  onboarding: { read: ['GET', '/platform/my-society-registrations'], write: ['POST', '/platform/society-registrations', {}] },
 };
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+async function upload(token, p) {
+  const form = new FormData();
+  form.append('file', new Blob([PNG], { type: 'image/png' }), 'layout.png');
+  const res = await fetch(`${API}${p}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
+  return { status: res.status, json: await res.json().catch(() => null) };
+}
 const hit = (token, [method, p, body]) => call(method, p, { token, body });
 
 async function main() {
@@ -237,10 +247,69 @@ async function main() {
   ok('reset password signs in', r.status === 200, r.status);
   ST = r.json?.accessToken;
 
+  head('5. Partner app sign-in + banner size');
+  const partnerLogin = (e, p) => call('POST', '/auth/partner/login', { body: { email: e, password: p, deviceName: 'dry check (partner)' } });
+  const pl = await partnerLogin(email, 'Reset2026secure');
+  ok('partner signs in to the app → 200 with role + permissions', pl.status === 200 && pl.json?.accessToken && pl.json?.user?.platformRole === 'sub_admin' && Array.isArray(pl.json?.user?.platformPermissions), pl);
+  const PT = pl.json?.accessToken;
+  ok('partner app session opens /platform (panel session)', (await call('GET', '/platform/overview', { token: PT })).status === 200);
+  ok('partner app session keeps the same permission checks', denied(await call('GET', '/platform/audit-logs', { token: PT })));
+  ok('partner wrong password → 401', (await partnerLogin(email, 'Wrong2026secure')).status === 401);
+  const ownerApp = await partnerLogin(SA.email, SA.password);
+  ok('owner can’t use partner sign-in → 403 NOT_PARTNER', ownerApp.status === 403 && code(ownerApp) === 'NOT_PARTNER', ownerApp);
+  ok('partner sign-in body validated → 400', (await call('POST', '/auth/partner/login', { body: { email: 'x' } })).status === 400);
+  ok('partner without banners.manage can’t change banner size → 403', denied(await call('PUT', '/platform/banners/display/member', { token: PT, body: { shape: 'wide', fullWidth: true } })));
+  const bd = await call('PUT', '/platform/banners/display/member', { token: OT, body: { shape: 'wide', fullWidth: true } });
+  ok('owner sets member banner size wide + full width → 200 (3:1)', bd.status === 200 && bd.json?.shape === 'wide' && bd.json?.aspectRatio === 3 && bd.json?.fullWidth === true, bd);
+  const bl = await call('GET', '/platform/banners', { token: OT });
+  ok('GET /platform/banners returns display + shapes', bl.json?.display?.member?.shape === 'wide' && bl.json?.display?.vendor?.shape === 'standard' && bl.json?.shapes?.length === 4, bl.json?.display);
+  ok('unknown shape → 400', (await call('PUT', '/platform/banners/display/member', { token: OT, body: { shape: 'huge', fullWidth: false } })).status === 400);
+  ok('unknown audience → 400/404', [400, 404].includes((await call('PUT', '/platform/banners/display/everyone', { token: OT, body: { shape: 'wide', fullWidth: false } })).status));
+  await call('PUT', '/platform/banners/display/member', { token: OT, body: { shape: 'standard', fullWidth: false } });
+
+  head('6. Add society (onboarding) — sent for approval');
+  const addEmail = `adder.${RUN}@nivasa.local`;
+  const adder = await call('POST', '/platform/subadmins', { token: OT, body: { name: 'Field Partner', email: addEmail, password: PASSWORD, permissions: ['onboarding.manage', 'applications.manage'] } });
+  ok('partner with onboarding.manage created', adder.status === 201, adder);
+  const AT = (await login(addEmail, PASSWORD)).json?.accessToken;
+  const plan = await upload(AT, '/platform/society-registrations/uploads');
+  ok('partner uploads the layout plan → 201', plan.status === 201 && plan.json?._id, plan);
+  const doc = await upload(AT, '/platform/society-registrations/uploads');
+  const base6 = { societyName: `Partner Added Heights ${RUN}`, addressLine: '12 MG Road, Kothrud', city: 'Pune', state: 'Maharashtra', pincode: '411038', phone: '9876543210', email: `office.${RUN}@society.local`, totalUnits: 48, representative: { name: 'Meera Joshi', designation: 'Secretary', phone: '9876543211', email: `sec.${RUN}@society.local` }, location: { lat: 18.5074, lng: 73.8077 }, documents: [doc.json?._id], layoutPlan: plan.json?._id };
+  const building = { propertyType: 'building', registrationStatus: 'registered', totalBuildings: 3, totalFloors: 12, chiefPromoter: { name: 'Rohan Patil', phone: '9876543212' }, builder: { name: 'Shree Developers', phone: '9876543213' } };
+  r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: { ...building, totalFloors: undefined } } });
+  ok('building without floors → 400', r.status === 400, r.status);
+  r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, layoutPlan: undefined, propertyDetails: building } });
+  ok('no layout plan → 400', r.status === 400, r.status);
+  r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: building } });
+  ok('partner adds a society → 201 submitted', r.status === 201 && r.json?.status === 'submitted' && /^SR-/.test(r.json?.referenceCode), r);
+  const regId = r.json?._id;
+  r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: building } });
+  ok('same layout plan can’t be reused → 400', r.status === 400, r.status);
+  const mine = await call('GET', '/platform/my-society-registrations', { token: AT });
+  ok('"Added by me" lists it with status', mine.status === 200 && mine.json?.items?.some((x) => x._id === regId && x.status === 'submitted' && x.propertyType === 'building'), mine.json?.items?.[0]);
+  ok('partner without onboarding.manage can’t add → 403', denied(await call('POST', '/platform/society-registrations', { token: PT, body: { ...base6, propertyDetails: building } })));
+  const own = await call('POST', `/platform/society-registrations/${regId}/approve`, { token: AT, body: {} });
+  ok('partner can’t approve the society they added → 403 OWN_APPLICATION', own.status === 403 && code(own) === 'OWN_APPLICATION', own);
+  ok('…nor mark it under review', code(await call('POST', `/platform/society-registrations/${regId}/review`, { token: AT })) === 'OWN_APPLICATION');
+  ok('…nor reject it', code(await call('POST', `/platform/society-registrations/${regId}/reject`, { token: AT, body: { reason: 'own check' } })) === 'OWN_APPLICATION');
+  const det = await call('GET', `/platform/society-registrations/${regId}`, { token: OT });
+  ok('application shows property details, layout plan and who added it', det.json?.propertyDetails?.totalBuildings === 3 && det.json?.propertyDetails?.chiefPromoter?.name === 'Rohan Patil' && det.json?.layoutPlan?.url && det.json?.submittedBy?.name === 'Field Partner' && det.json?.source === 'platform', det.json);
+  const appr = await call('POST', `/platform/society-registrations/${regId}/approve`, { token: OT, body: {} });
+  ok('owner approves it → society created', appr.status === 200 && appr.json?.society?.code, appr);
+  const soc = await call('GET', `/platform/societies/${appr.json?.society?._id}`, { token: OT });
+  ok('society keeps property details + layout plan + units', soc.json?.propertyDetails?.propertyType === 'building' && soc.json?.propertyDetails?.builder?.name === 'Shree Developers' && soc.json?.layoutPlan?.url && soc.json?.totalUnits === 48, soc.json?.propertyDetails);
+  const plan2 = await upload(AT, '/platform/society-registrations/uploads');
+  r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, societyName: `Partner Plots ${RUN}`, documents: [], layoutPlan: plan2.json?._id, propertyDetails: { propertyType: 'plot', registrationStatus: 'unregistered', totalBuildings: 4, totalFloors: 2, chiefPromoter: { name: 'Rohan Patil', phone: '9876543212' } } } });
+  const plotDet = r.status === 201 ? await call('GET', `/platform/society-registrations/${r.json._id}`, { token: OT }) : r;
+  ok('plot layout: buildings / floors dropped, builder optional', r.status === 201 && plotDet.json?.propertyDetails?.propertyType === 'plot' && plotDet.json?.propertyDetails?.totalBuildings === undefined, plotDet.json?.propertyDetails || r);
+  await call('POST', `/platform/society-registrations/${r.json?._id}/reject`, { token: OT, body: { reason: 'dry check' } });
+
   const dis = await call('POST', `/platform/subadmins/${sub._id}/status`, { token: OT, body: { status: 'disabled' } });
   ok('owner disables sub-admin → 200', dis.status === 200 && dis.json?.status === 'disabled', dis);
   ok('disabled: session ended at once → 401', (await call('GET', '/platform/vendors', { token: ST })).status === 401);
   ok('disabled: can’t sign in', (await login(email, 'Reset2026secure')).status >= 400);
+  ok('disabled: partner app session ended + can’t sign in', (await call('GET', '/platform/overview', { token: PT })).status === 401 && (await partnerLogin(email, 'Reset2026secure')).status >= 400);
   const en = await call('POST', `/platform/subadmins/${sub._id}/status`, { token: OT, body: { status: 'active' } });
   ok('owner enables again → can sign in', en.status === 200 && (await login(email, 'Reset2026secure')).status === 200);
   const final = await call('GET', '/platform/subadmins', { token: OT });

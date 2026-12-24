@@ -62,6 +62,7 @@ describe('platform permissions', () => {
     expect(areaForPath('/admin/product-orders')).toBe('orders');
     expect(areaForPath('/admin/subadmins')).toBe('owner');
     expect(areaForPath('/admin/users')).toBe('accounts');
+    expect(areaForPath('/admin/add-society/new')).toBe('onboarding');
   });
 
   it('earnings is a view-only area with its own page and sidebar item', () => {

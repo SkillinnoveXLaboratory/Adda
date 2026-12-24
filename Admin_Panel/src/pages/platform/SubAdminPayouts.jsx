@@ -22,7 +22,7 @@ function MarkPaidModal({ item, onClose, onDone }) {
   const toast = useToast();
   const [reference, setReference] = useState('');
   const [error, setError] = useState(null);
-  const [pay, busy] = useAction(() => api.post(`/platform/subadmin-payouts/${item._id}/decision`, { decision: 'paid', reference: reference.trim() }), { toast, success: 'Marked paid — removed from the sub-admin’s balance', onDone });
+  const [pay, busy] = useAction(() => api.post(`/platform/subadmin-payouts/${item._id}/decision`, { decision: 'paid', reference: reference.trim() }), { toast, success: 'Marked paid — removed from the partner’s balance', onDone });
   const submit = () => {
     if (reference.trim().length < 4) return setError('Enter the bank / UPI transaction reference (UTR), at least 4 characters');
     pay();
@@ -34,7 +34,7 @@ function MarkPaidModal({ item, onClose, onDone }) {
       onClose={onClose}
       busy={busy}
       icon="fa-solid fa-building-columns"
-      title={`Pay ${formatINR(item.amountPaise)} to ${item.subAdmin?.name || 'the sub-admin'}`}
+      title={`Pay ${formatINR(item.amountPaise)} to ${item.subAdmin?.name || 'the partner'}`}
       subtitle="Send the money from your bank or UPI app first, then record the reference here."
       footer={
         <>
@@ -58,7 +58,7 @@ function MarkPaidModal({ item, onClose, onDone }) {
           </>
         )}
         <CopyField label="Amount (₹)" value={(item.amountPaise / 100).toFixed(2)} />
-        {item.note && <Alert tone="info">Note from the sub-admin: {item.note}</Alert>}
+        {item.note && <Alert tone="info">Note from the partner: {item.note}</Alert>}
         <Field label="Transaction reference (UTR / UPI ref)" htmlFor="payout-ref" error={error}>
           <Input id="payout-ref" name="reference" value={reference} onChange={(e) => (setReference(e.target.value), setError(null))} maxLength={100} placeholder="e.g. 432198765432" autoComplete="off" invalid={Boolean(error)} data-testid="payout-reference" />
         </Field>
@@ -80,11 +80,11 @@ export default function SubAdminPayouts() {
   const [paying, setPaying] = useState(null);
   const [rejecting, setRejecting] = useState(null);
   const done = () => (setPaying(null), setRejecting(null), list.reload(), refreshCounts());
-  const [reject, rejectingBusy] = useAction((note) => api.post(`/platform/subadmin-payouts/${rejecting._id}/decision`, { decision: 'rejected', note }), { toast, success: 'Request rejected — the amount is back in the sub-admin’s available balance', onDone: done });
+  const [reject, rejectingBusy] = useAction((note) => api.post(`/platform/subadmin-payouts/${rejecting._id}/decision`, { decision: 'rejected', note }), { toast, success: 'Request rejected — the amount is back in the partner’s available balance', onDone: done });
   const d = list.data;
   return (
     <div data-testid="subadmin-payouts">
-      <PageHeader title="Sub-admin payouts" subtitle="What each sub-admin earned from the vendors they added (their share of NIVASA’s net, set on each vendor page) and their withdrawal requests. Pay them from your bank or UPI, then mark the request paid with the reference." />
+      <PageHeader title="Partner payouts" subtitle="What each partner earned from the vendors they added (their share of NIVASA’s net, set on each vendor page) and their withdrawal requests. Pay them from your bank or UPI, then mark the request paid with the reference." />
 
       <Card className="mb-6" bodyClassName="!p-0" title="Wallets">
         <DataTable
@@ -93,9 +93,9 @@ export default function SubAdminPayouts() {
           error={list.error}
           onRetry={list.reload}
           rows={d?.subAdmins}
-          empty={<EmptyState compact icon="fa-solid fa-user-gear" title="No sub-admins yet" />}
+          empty={<EmptyState compact icon="fa-solid fa-user-gear" title="No partners yet" />}
           columns={[
-            { key: 'name', header: 'Sub-admin', render: (r) => (<div className="min-w-0"><p className="truncate font-semibold text-gray-700">{r.name || 'Unnamed'}</p><p className="truncate text-[11px] text-gray-400">{r.email}</p></div>) },
+            { key: 'name', header: 'Partner', render: (r) => (<div className="min-w-0"><p className="truncate font-semibold text-gray-700">{r.name || 'Unnamed'}</p><p className="truncate text-[11px] text-gray-400">{r.email}</p></div>) },
             { key: 'earned', header: 'Earned', align: 'right', render: (r) => formatINR(r.earnedPaise) },
             { key: 'paid', header: 'Paid out', align: 'right', render: (r) => formatINR(r.paidOutPaise) },
             { key: 'req', header: 'Requested', align: 'right', render: (r) => (r.requestedPaise ? <b className="text-amber-600">{formatINR(r.requestedPaise)}</b> : '—') },
@@ -116,7 +116,7 @@ export default function SubAdminPayouts() {
           empty={<EmptyState compact icon="fa-solid fa-hand-holding-dollar" title={status === 'requested' ? 'No withdrawals waiting' : 'Nothing here'} />}
           columns={[
             { key: 'createdAt', header: 'Requested', render: (r) => formatDateTime(r.createdAt) },
-            { key: 'who', header: 'Sub-admin', render: (r) => r.subAdmin?.name || r.subAdmin?.email || '—' },
+            { key: 'who', header: 'Partner', render: (r) => r.subAdmin?.name || r.subAdmin?.email || '—' },
             { key: 'amount', header: 'Amount', align: 'right', render: (r) => <b>{formatINR(r.amountPaise)}</b> },
             { key: 'to', header: 'Pay to', render: (r) => <span className="font-mono text-[11px]">{payToLabel(r.payTo)}</span> },
             { key: 'status', header: 'Status', render: (r) => <Badge tone={WITHDRAWAL_STATUS[r.status]?.[1]}>{WITHDRAWAL_STATUS[r.status]?.[0] || r.status}</Badge> },
@@ -143,7 +143,7 @@ export default function SubAdminPayouts() {
       </Card>
 
       {paying && <MarkPaidModal item={paying} onClose={() => setPaying(null)} onDone={done} />}
-      <ReasonDialog open={Boolean(rejecting)} onClose={() => setRejecting(null)} onSubmit={(n) => reject(n)} busy={rejectingBusy} label="Reason (shown to the sub-admin)" placeholder="e.g. Bank details don’t match — please request again" title="Reject withdrawal" confirmLabel="Reject" message={rejecting ? `${formatINR(rejecting.amountPaise)} goes back to ${rejecting.subAdmin?.name || 'the sub-admin'}’s available balance. Nothing is paid.` : ''} />
+      <ReasonDialog open={Boolean(rejecting)} onClose={() => setRejecting(null)} onSubmit={(n) => reject(n)} busy={rejectingBusy} label="Reason (shown to the partner)" placeholder="e.g. Bank details don’t match — please request again" title="Reject withdrawal" confirmLabel="Reject" message={rejecting ? `${formatINR(rejecting.amountPaise)} goes back to ${rejecting.subAdmin?.name || 'the partner'}’s available balance. Nothing is paid.` : ''} />
     </div>
   );
 }

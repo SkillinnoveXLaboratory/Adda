@@ -1,14 +1,21 @@
 import { useState } from 'react';
-import { View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { AuthHeading, AuthShell, FormError, LineField, OrDivider, OutlineAuthButton, PrimaryAuthButton } from '../../components/AuthKit';
 import { T } from '../../components/Text';
-import { AccountTypePicker } from '../../components/AccountTypePicker';
 import { TextLink } from '../../components/ui';
 import { useAuth } from '../../context/auth';
 import { useAction } from '../../hooks/useApi';
 import { emailError, isValidEmail } from '../../lib/validation';
 import { colors } from '../../theme';
+
+/** Sign-in kinds. Member is the main form; Vendor / Delivery are chosen with the buttons under "Create New Account". */
+const KINDS = {
+  member: { label: 'Member', icon: 'people', heading: 'Welcome back', sub: 'Sign in with your email and password.' },
+  vendor: { label: 'Vendor', icon: 'briefcase', heading: 'Vendor login', sub: 'Sign in to your NIVASA vendor account.' },
+  delivery: { label: 'Delivery', icon: 'bicycle', heading: 'Delivery login', sub: 'Sign in with the email and password your shop gave you.' },
+};
 
 const FOOTER = {
   member: 'Your society office verifies every new resident before access is granted.',
@@ -18,7 +25,7 @@ const FOOTER = {
 
 /**
  * Sign-in: email + password, then (when the server asks) the 6-digit code emailed to the account
- * (skills/email-otp-auth). Member / Vendor / Delivery switch.
+ * (skills/email-otp-auth). Member by default; "Vendor login" / "Delivery login" below "Create New Account" switch the form.
  */
 export default function Login() {
   const { signIn } = useAuth();
@@ -56,13 +63,15 @@ export default function Login() {
           <T size={10.5} color="#94a3b8" style={{ textAlign: 'center', lineHeight: 16 }}>
             {FOOTER[accountType]}
           </T>
-          <TextLink title="Gate staff sign-in" color={colors.muted} size={12} onPress={() => router.replace('/gate-login')} />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', columnGap: 14 }}>
+            <TextLink title="Gate staff sign-in" color={colors.muted} size={12} onPress={() => router.replace('/gate-login')} />
+            <TextLink title="Partner sign-in" color={colors.muted} size={12} onPress={() => router.replace('/partner-login')} />
+          </View>
         </View>
       }
     >
-      <AuthHeading lead="Welcome back" strong="" sub="Sign in with your email and password." />
+      <AuthHeading lead={KINDS[accountType].heading} strong="" sub={KINDS[accountType].sub} />
       <View style={{ gap: 14, marginTop: 18 }}>
-        <AccountTypePicker compact withDelivery value={accountType} onChange={(t) => (setAccountType(t), setFormError(null))} />
         <LineField
           label="Email"
           icon="mail-outline"
@@ -104,14 +113,27 @@ export default function Login() {
         </View>
         <FormError message={formError} />
         <PrimaryAuthButton title="Login" onPress={submit} loading={busy} />
-        {!delivery ? (
-          <>
-            <OrDivider />
-            <OutlineAuthButton title={accountType === 'vendor' ? 'Register as a Vendor' : 'Create New Account'} onPress={() => router.replace({ pathname: '/register', params: { type: accountType } })} />
-          </>
-        ) : null}
+        <OrDivider />
+        {!delivery ? <OutlineAuthButton title={accountType === 'vendor' ? 'Register as a Vendor' : 'Create New Account'} onPress={() => router.replace({ pathname: '/register', params: { type: accountType } })} /> : null}
+        {/* The other sign-in kinds (Vendor / Delivery, or back to Member). */}
+        <View style={styles.kinds} accessibilityRole="radiogroup" accessibilityLabel="Sign in as">
+          {Object.keys(KINDS)
+            .filter((k) => k !== accountType)
+            .map((k) => (
+              <Pressable key={k} onPress={() => (setAccountType(k), setFormError(null), setErrors({}))} accessibilityRole="button" accessibilityLabel={`${KINDS[k].label} login`} style={({ pressed }) => [styles.kind, pressed && { backgroundColor: '#f8fafc' }]} testID={`login-as-${k}`}>
+                <Ionicons name={KINDS[k].icon} size={16} color={colors.gold} />
+                <T weight="bold" size={13} color="#334155" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={{ flexShrink: 1 }}>
+                  {`${KINDS[k].label} login`}
+                </T>
+              </Pressable>
+            ))}
+        </View>
       </View>
     </AuthShell>
   );
 }
 
+const styles = StyleSheet.create({
+  kinds: { flexDirection: 'row', gap: 10 },
+  kind: { flex: 1, minHeight: 48, borderRadius: 12, borderWidth: 1, borderColor: '#cbd5e1', backgroundColor: '#ffffff', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 10 },
+});

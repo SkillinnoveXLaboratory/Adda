@@ -13,6 +13,8 @@ const Login = page(() => import('./pages/public/Login.jsx'));
 // Master (platform owner)
 const PDashboard = page(() => import('./pages/platform/Dashboard.jsx'));
 const PApplications = page(() => import('./pages/platform/Applications.jsx'));
+const PAddSociety = page(() => import('./pages/platform/AddSociety.jsx'));
+const PAddSocietyNew = page(() => import('./pages/platform/AddSocietyNew.jsx'));
 const PSocieties = page(() => import('./pages/platform/Societies.jsx'));
 const PSocietyDetail = page(() => import('./pages/platform/SocietyDetail.jsx'));
 const PMembers = page(() => import('./pages/platform/Members.jsx'));
@@ -79,6 +81,8 @@ const L = (El) => (
  */
 const platformRoutes = [
   ['applications', PApplications, 'applications'],
+  ['add-society', PAddSociety, 'onboarding'],
+  ['add-society/new', PAddSocietyNew, 'onboarding', 'manage'],
   ['societies', PSocieties, 'societies'],
   ['societies/:id', PSocietyDetail, 'societies'],
   ['members', PMembers, 'members'],

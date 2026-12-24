@@ -73,7 +73,7 @@ export function PlatformPortal() {
       <AppShell
         sections={sections}
         badges={counts}
-        sidebarFooter={isOwner ? <PortalFooter label="Platform owner" sub="Master control" /> : <PortalFooter label="Sub-admin" sub="Access set by the platform owner" icon="fa-solid fa-user-gear" />}
+        sidebarFooter={isOwner ? <PortalFooter label="Platform owner" sub="Master control" /> : <PortalFooter label="Partner" sub="Access set by the platform owner" icon="fa-solid fa-user-gear" />}
       />
     </CountsContext.Provider>
   );
@@ -107,13 +107,13 @@ export function SocietyWorkspace() {
         key={society._id}
         sections={[{ title: 'Master', items: [{ to: '/admin', label: 'Back to Master', icon: 'fa-solid fa-arrow-left', end: true }] }, ...SOCIETY_NAV]}
         badges={counts}
-        sidebarFooter={<PortalFooter label={society.name} sub={`${society.code || ''} · managed by ${isOwner ? 'owner' : 'sub-admin'}`} icon="fa-regular fa-building" />}
+        sidebarFooter={<PortalFooter label={society.name} sub={`${society.code || ''} · managed by ${isOwner ? 'owner' : 'partner'}`} icon="fa-regular fa-building" />}
         banner={
           <div className="mb-5 flex flex-col gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-900 sm:flex-row sm:items-center" data-testid="workspace-banner" role="status">
             <Icon name="fa-solid fa-user-shield" className="hidden text-base text-brand sm:block" />
             <div className="min-w-0 flex-1 leading-relaxed">
               <p className="font-semibold">
-                Managing {society.name} <span className="font-normal text-blue-700">({society.code})</span> as {isOwner ? 'platform owner' : 'sub-admin'}
+                Managing {society.name} <span className="font-normal text-blue-700">({society.code})</span> as {isOwner ? 'platform owner' : 'partner'}
               </p>
               <p className="text-blue-800/80">
                 Same rules as the society admin. Every change asks for a reason and is written to the audit log. Phone numbers and emails are masked — reveal them from a member’s profile.

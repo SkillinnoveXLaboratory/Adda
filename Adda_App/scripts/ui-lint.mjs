@@ -5,7 +5,7 @@
  *
  * Rules
  *  E1 safe-area   every route screen renders inside a safe-area-aware shell
- *                 (Screen, AuthShell, Hero, DetailHeader, PropertyBrowser or useSafeAreaInsets)
+ *                 (Screen, AuthShell, Hero, DetailHeader, PropertyBrowser, PartnerScreen or useSafeAreaInsets)
  *  E2 a11y        every <Pressable> declares accessibilityRole (screen readers + web role)
  *  E3 font size   no fontSize / size below 9 px
  *  E4 secrets     no secret-looking env names in the client
@@ -57,7 +57,7 @@ for (const f of files) {
   const isRoute = rel(f).startsWith('src/app/') && !/\/_layout\.jsx$/.test(rel(f));
   const isRedirect = /<Redirect\b/.test(s) && !/<View\b/.test(s);
 
-  if (isRoute && !isRedirect && !/(<Screen\b|<AuthShell\b|<Hero\b|<DetailHeader\b|<PropertyBrowser\b|useSafeAreaInsets\()/.test(s)) {
+  if (isRoute && !isRedirect && !/(<Screen\b|<AuthShell\b|<Hero\b|<DetailHeader\b|<PropertyBrowser\b|<PartnerScreen\b|useSafeAreaInsets\()/.test(s)) {
     add(errors, f, 1, 'E1', 'route screen does not use a safe-area-aware shell (Screen / AuthShell / Hero / DetailHeader / useSafeAreaInsets)');
   }
 

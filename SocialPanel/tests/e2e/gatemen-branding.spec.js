@@ -341,6 +341,12 @@ test('public registration with a map location; denied GPS is explained', async (
   await p2.fill('#f-phone', randPhone());
   await p2.fill('#f-email', 'denied@example.com');
   await p2.getByTestId('wizard-next').click();
+  await p2.getByTestId('propertyType-plot').check();
+  await p2.getByTestId('registrationStatus-unregistered').check();
+  await p2.fill('#f-totalUnits', '40');
+  await p2.fill('#f-promoterName', 'Map Promoter');
+  await p2.fill('#f-promoterPhone', randPhone());
+  await p2.getByTestId('wizard-next').click();
   await p2.getByTestId('use-my-location').click();
   await expect(p2.getByTestId('location-geo-message')).toContainText('permission was denied');
   await denied.close();
@@ -353,6 +359,12 @@ test('public registration with a map location; denied GPS is explained', async (
   await page.fill('#f-societyName', name);
   await page.fill('#f-phone', randPhone());
   await page.fill('#f-email', `map.${RUN.toLowerCase()}@example.com`);
+  await page.getByTestId('wizard-next').click();
+  await page.getByTestId('propertyType-plot').check();
+  await page.getByTestId('registrationStatus-unregistered').check();
+  await page.fill('#f-totalUnits', '40');
+  await page.fill('#f-promoterName', 'Map Promoter');
+  await page.fill('#f-promoterPhone', randPhone());
   await page.getByTestId('wizard-next').click();
   await expect(page.getByText('Location on the map')).toBeVisible();
   await page.fill('#f-addressLine', '12 Map Street, near the park');
@@ -368,6 +380,8 @@ test('public registration with a map location; denied GPS is explained', async (
   await page.fill('#f-repPhone', randPhone());
   await page.fill('#f-repEmail', `map.rep.${RUN.toLowerCase()}@example.com`);
   await page.getByTestId('wizard-next').click();
+  await page.getByTestId('layout-plan-input').setInputFiles({ name: 'layout-plan.png', mimeType: 'image/png', buffer: PNG });
+  await expect(page.getByText('layout-plan.png')).toBeVisible();
   await page.getByTestId('wizard-next').click();
   await expect(page.getByText('Map location')).toBeVisible();
   await page.getByText('I confirm these details').click();

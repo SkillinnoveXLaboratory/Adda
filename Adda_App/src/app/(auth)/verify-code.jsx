@@ -24,8 +24,8 @@ export default function VerifyCode() {
   const [error, setError] = useState(null);
   const [formError, setFormError] = useState(null);
   const [left, setLeft] = useCountdown(Number(p.resendIn) || 45);
-  const kind = p.kind === 'gate' ? 'gate' : 'app';
-  const back = () => (router.canGoBack() ? router.back() : router.replace(kind === 'gate' ? '/gate-login' : '/login'));
+  const kind = p.kind === 'gate' || p.kind === 'partner' ? p.kind : 'app';
+  const back = () => (router.canGoBack() ? router.back() : router.replace(kind === 'gate' ? '/gate-login' : kind === 'partner' ? '/partner-login' : '/login'));
 
   const [verify, busy] = useAction(async (value = code) => {
     if (!/^\d{6}$/.test(value)) return setError('Enter the 6-digit code from the email');

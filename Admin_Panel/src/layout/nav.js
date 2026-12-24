@@ -50,6 +50,7 @@ export const PLATFORM_NAV = [
     title: 'Societies',
     items: [
       { to: '/admin/applications', area: 'applications', label: 'Applications', icon: 'fa-regular fa-file-lines', badge: 'pendingRegistrations' },
+      { to: '/admin/add-society', area: 'onboarding', label: 'Add society', icon: 'fa-solid fa-city' },
       { to: '/admin/societies', area: 'societies', label: 'All societies', icon: 'fa-regular fa-building' },
     ],
   },
@@ -82,8 +83,8 @@ export const PLATFORM_NAV = [
       { to: '/admin/announcements', area: 'announcements', label: 'Platform notices', icon: 'fa-solid fa-bullhorn' },
       { to: '/admin/banners', area: 'banners', label: 'App banners', icon: 'fa-regular fa-images' },
       { to: '/admin/settings', area: 'settings', label: 'Settings', icon: 'fa-solid fa-sliders' },
-      { to: '/admin/subadmins', area: 'owner', label: 'Sub-admins', icon: 'fa-solid fa-user-gear' },
-      { to: '/admin/subadmin-payouts', area: 'owner', label: 'Sub-admin payouts', icon: 'fa-solid fa-hand-holding-dollar', badge: 'subAdminPayouts' },
+      { to: '/admin/subadmins', area: 'owner', label: 'Partners', icon: 'fa-solid fa-user-gear' },
+      { to: '/admin/subadmin-payouts', area: 'owner', label: 'Partner payouts', icon: 'fa-solid fa-hand-holding-dollar', badge: 'subAdminPayouts' },
       { to: '/admin/security', area: 'self', label: 'My security', icon: 'fa-solid fa-shield-halved' },
     ],
   },

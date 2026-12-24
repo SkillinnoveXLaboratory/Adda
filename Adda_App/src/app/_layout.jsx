@@ -49,7 +49,7 @@ function SessionAwareAuth({ children }) {
 }
 
 function Gate({ fontsReady }) {
-  const { status, isMember, isVendor, isGate, isDelivery, bootError, retryBoot, activeMembership } = useAuth();
+  const { status, isMember, isVendor, isGate, isPartner, isDelivery, bootError, retryBoot, activeMembership } = useAuth();
   const toast = useToast();
   const ready = fontsReady && status !== 'booting';
   const wasMember = useRef(null);
@@ -77,7 +77,7 @@ function Gate({ fontsReady }) {
 
   const signedIn = status === 'signedIn';
   // Gate staff sessions reach only the (gate) group; members and vendors never reach it.
-  const person = signedIn && !isGate;
+  const person = signedIn && !isGate && !isPartner;
   // Delivery partners (skills/delivery-partners): the (delivery) group + their account screens only.
   const resident = person && !isDelivery;
   let app = null;
@@ -113,6 +113,10 @@ function Gate({ fontsReady }) {
         </Stack.Protected>
         <Stack.Protected guard={person && isDelivery} redirectTo="/">
           <Stack.Screen name="(delivery)" options={{ animation: 'fade' }} />
+        </Stack.Protected>
+        {/* Partners (Master Admin sub-admins, skills/partner-app): only the (partner) group. */}
+        <Stack.Protected guard={signedIn && isPartner} redirectTo="/">
+          <Stack.Screen name="(partner)" options={{ animation: 'fade' }} />
         </Stack.Protected>
       </Stack>
     );

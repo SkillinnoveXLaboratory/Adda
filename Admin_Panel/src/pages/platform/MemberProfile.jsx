@@ -326,7 +326,7 @@ export default function MemberProfile() {
             />
             {locked && (
               <Alert tone="info" className="mb-5">
-                {self ? 'This is your own account. Manage it from My security.' : isSub ? (meIsOwner ? 'Sub-admin accounts are managed on the Sub-admins page.' : 'Sub-admin accounts are managed by the platform owner.') : 'Platform owner accounts are managed from the server console.'}
+                {self ? 'This is your own account. Manage it from My security.' : isSub ? (meIsOwner ? 'Partner accounts are managed on the Partners page.' : 'Partner accounts are managed by the platform owner.') : 'Platform owner accounts are managed from the server console.'}
               </Alert>
             )}
             {u.status === 'disabled' && (
@@ -344,7 +344,7 @@ export default function MemberProfile() {
                     <div className="mt-1 flex flex-wrap gap-1.5">
                       <Badge status={u.status} />
                       {isOwner && <Badge tone="purple">Platform owner</Badge>}
-                      {isSub && <Badge tone="info">Sub-admin</Badge>}
+                      {isSub && <Badge tone="info">Partner</Badge>}
                       {p.staff.length > 0 && <Badge tone="info">Society staff</Badge>}
                       {u.phone && !u.phoneVerifiedAt && <Badge tone="warning">Mobile not OTP-verified</Badge>}
                     </div>

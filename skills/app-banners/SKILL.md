@@ -16,6 +16,11 @@ Contract: `docs/backend/API.md` → "Banners". Related: `skills/platform-subadmi
 3. `GET /banners?audience=member|vendor` needs an app session; members only get member banners, vendors vendor
    banners (the server picks from the account type; the query can't widen it). Images are public media URLs.
 4. Every change is audited (`platform.banner_*`). Delete removes the banner; the image stays as media.
+5. **Banner size** per audience (Master Admin → Banners → "Banner size" card, `banners.manage`): shape `wide` 3:1,
+   `standard` 2.5:1 (default), `tall` 2:1 or `photo` 16:9, and **Full screen width** (edge to edge, no rounded
+   corners). Stored as PlatformSetting `banners.display.<audience>` (not on the Settings page), returned with
+   `GET /banners` as `display`; the app frame uses that aspect ratio. The card shows a phone preview and the best
+   upload size (1200 px wide at that ratio). Audited `platform.banner_display`.
 
 ## Checks
 `node scripts/otp-delivery-check.mjs` (banner section) — owner creates / reorders / disables / deletes; sub-admin

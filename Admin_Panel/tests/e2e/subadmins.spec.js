@@ -30,7 +30,7 @@ test.afterAll(async () => {
 
 test('owner creates a sub-admin with Vendors (view) and Categories (manage)', async () => {
   await page.locator('#sidebar a[href="/admin/subadmins"]').click();
-  await expect(page.getByRole('heading', { name: 'Sub-admins' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Partners' })).toBeVisible();
   await page.getByTestId('subadmin-new').click();
   const d = dialog(page);
   await expect(d.getByTestId('perm-grid')).toBeVisible();
@@ -65,7 +65,7 @@ test('owner creates a sub-admin with Vendors (view) and Categories (manage)', as
 
   await d.getByTestId('subadmin-email').fill(SUB.email);
   await d.getByTestId('subadmin-save').click();
-  await expectToast(page, `Sub-admin ${SUB.name} created`);
+  await expectToast(page, `Partner ${SUB.name} created`);
   const row = page.getByTestId('subadmins-table').locator('tr', { hasText: SUB.email });
   await expect(row).toContainText('3 permissions');
   await expect(row).toContainText('Active');
@@ -81,9 +81,9 @@ test('the sub-admin sees only Vendors, Categories and My security', async () => 
   await page.click('[data-testid=login-submit]');
   await expect(page.getByTestId('platform-dashboard')).toBeVisible();
   // No "Dashboard" permission: a welcome card with links, not the insights.
-  await expect(page.getByTestId('welcome-pages').locator('a')).toHaveText(['Vendors', 'Categories', 'My security']);
-  expect(await sidebarLabels(page)).toEqual(['Vendors', 'Categories', 'My security']);
-  await expect(page.locator('#sidebar')).toContainText('Sub-admin');
+  await expect(page.getByTestId('welcome-pages').locator('a')).toHaveText(['Vendors', 'My earnings', 'Categories', 'My security']);
+  expect(await sidebarLabels(page)).toEqual(['Vendors', 'My earnings', 'Categories', 'My security']);
+  await expect(page.locator('#sidebar')).toContainText('Partner');
 });
 
 test('Vendors is view only (pricing read-only); Categories can be managed', async () => {
@@ -130,19 +130,46 @@ test('owner changes the permissions → the sub-admin sees them after a reload',
   await d.getByTestId('perm-categories-view').uncheck();
   await d.getByTestId('perm-settings-view').check();
   await d.getByTestId('subadmin-save').click();
-  await expectToast(ownerPage, `${SUB.name}’s permissions saved`);
+  await expectToast(ownerPage, `${SUB.name}’s changes saved`);
   await expect(row).toContainText('2 permissions');
 
   await page.goto('/admin');
   await page.reload();
   await expect(page.getByTestId('platform-dashboard')).toBeVisible();
-  await expect.poll(() => sidebarLabels(page)).toEqual(['Vendors', 'Settings', 'My security']);
+  await expect.poll(() => sidebarLabels(page)).toEqual(['Vendors', 'My earnings', 'Settings', 'My security']);
   await page.locator('#sidebar a[href="/admin/settings"]').click();
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
   await expect(page.getByText('Platform-wide configuration · view only')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save' })).toHaveCount(0);
   await page.goto('/admin/categories');
   await expect(page.getByTestId('no-access')).toBeVisible();
+});
+
+test('owner changes the partner’s sign-in email → signed out, signs in with the new email', async () => {
+  const oldEmail = SUB.email;
+  const newEmail = `priya.new.${RUN.toLowerCase()}@example.com`;
+  const row = ownerPage.getByTestId('subadmins-table').locator('tr', { hasText: oldEmail });
+  await row.getByTestId('subadmin-edit').click();
+  const d = dialog(ownerPage);
+  await d.getByTestId('subadmin-email').fill(SA.email); // taken (the owner)
+  await d.getByTestId('subadmin-save').click();
+  await expect(d.getByRole('alert').filter({ hasText: 'already has an account' })).toBeVisible();
+  await d.getByTestId('subadmin-email').fill(newEmail);
+  await expect(d).toContainText('signed out everywhere');
+  await d.getByTestId('subadmin-save').click();
+  await expectToast(ownerPage, `now signs in with ${newEmail}`);
+  await expect(ownerPage.getByTestId('subadmins-table')).toContainText(newEmail);
+  SUB.email = newEmail;
+
+  await page.reload();
+  await expect(page).toHaveURL(/\/login/);
+  await page.fill('#email', oldEmail);
+  await page.fill('#password', SUB.password);
+  await page.click('[data-testid=login-submit]');
+  await expect(page.getByText('Sign-in failed')).toBeVisible();
+  await page.fill('#email', newEmail);
+  await page.click('[data-testid=login-submit]');
+  await expect(page.getByTestId('platform-dashboard')).toBeVisible();
 });
 
 test('owner disables the sub-admin → their session ends', async () => {

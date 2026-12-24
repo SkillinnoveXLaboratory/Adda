@@ -104,13 +104,13 @@ function PermissionGrid({ catalogue, value, onChange, error }) {
           {error}
         </p>
       ) : (
-        <p className="mt-1 text-[11px] text-brand-muted">Manage includes View. The Sub-admins page is never grantable — only you can manage sub-admins.</p>
+        <p className="mt-1 text-[11px] text-brand-muted">Manage includes View. The Partners page is never grantable — only you can manage partners.</p>
       )}
     </fieldset>
   );
 }
 
-/** Create (name, email, password, permissions) or edit (name, permissions). */
+/** Create (name, email, password, permissions) or edit (name, sign-in email, permissions). */
 function SubAdminModal({ open, item, catalogue, onClose, onSaved }) {
   const toast = useToast();
   const editing = Boolean(item);
@@ -140,12 +140,12 @@ function SubAdminModal({ open, item, catalogue, onClose, onSaved }) {
         return undefined;
       }
     },
-    { toast, onDone: (r) => r && (toast.success(editing ? `${r.name}’s permissions saved` : `Sub-admin ${r.name} created`), onSaved(r), onClose()) },
+    { toast, onDone: (r) => r && (toast.success(!editing ? `Partner ${r.name} created` : r.signedOut ? `Saved — ${r.name} now signs in with ${r.email} (signed out everywhere)` : `${r.name}’s changes saved`), onSaved(r), onClose()) },
   );
 
   const submit = (e) => {
     e?.preventDefault();
-    const errs = runRules(v, { name: [req('Enter the name'), minLen(2), maxLen(120)], ...(editing ? {} : { email: [req('Enter the email'), emailRule()] }) });
+    const errs = runRules(v, { name: [req('Enter the name'), minLen(2), maxLen(120)], email: [req('Enter the email'), emailRule()] });
     if (!editing) {
       const pw = passwordError(v.password);
       if (pw) errs.password = pw;
@@ -155,7 +155,8 @@ function SubAdminModal({ open, item, catalogue, onClose, onSaved }) {
     setFormError(null);
     if (Object.keys(errs).length) return;
     const permissions = orderedPermissions(perms, catalogue);
-    save(editing ? { name: v.name.trim(), permissions } : { name: v.name.trim(), email: v.email.trim().toLowerCase(), password: v.password, permissions });
+    const newEmail = v.email.trim().toLowerCase();
+    save(editing ? { name: v.name.trim(), ...(newEmail !== item.email ? { email: newEmail } : {}), permissions } : { name: v.name.trim(), email: v.email.trim().toLowerCase(), password: v.password, permissions });
   };
 
   return (
@@ -165,15 +166,15 @@ function SubAdminModal({ open, item, catalogue, onClose, onSaved }) {
       busy={busy}
       size="lg"
       icon="fa-solid fa-user-gear"
-      title={editing ? `Edit ${item.name}` : 'New sub-admin'}
-      subtitle={editing ? `${item.email} · changes apply at once, without signing in again` : 'They sign in at this Master Admin login and see only the pages you tick.'}
+      title={editing ? `Edit ${item.name}` : 'New partner'}
+      subtitle={editing ? `${item.email} · permission changes apply at once, without signing in again` : 'They sign in at this Master Admin login and see only the pages you tick.'}
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
           <Button onClick={submit} loading={busy} data-testid="subadmin-save">
-            {editing ? 'Save changes' : 'Create sub-admin'}
+            {editing ? 'Save changes' : 'Create partner'}
           </Button>
         </>
       }
@@ -184,8 +185,8 @@ function SubAdminModal({ open, item, catalogue, onClose, onSaved }) {
           <Field label="Full name" required error={errors.name} htmlFor="sa-name">
             <Input id="sa-name" name="name" value={v.name} onChange={set('name')} invalid={Boolean(errors.name)} maxLength={120} autoComplete="off" data-testid="subadmin-name" />
           </Field>
-          <Field label="Email" required={!editing} error={errors.email} hint={editing ? 'The sign-in email can’t be changed' : 'Used to sign in'} htmlFor="sa-email">
-            <Input id="sa-email" name="email" type="email" value={v.email} onChange={set('email')} invalid={Boolean(errors.email)} disabled={editing} autoComplete="off" data-testid="subadmin-email" />
+          <Field label="Email" required error={errors.email} hint={editing ? (v.email.trim().toLowerCase() !== item.email ? 'New sign-in email — they are signed out everywhere and sign in with this one' : 'Used to sign in. Change it if the partner’s email changed') : 'Used to sign in'} htmlFor="sa-email">
+            <Input id="sa-email" name="email" type="email" value={v.email} onChange={set('email')} invalid={Boolean(errors.email)} autoComplete="off" data-testid="subadmin-email" />
           </Field>
         </div>
         {!editing && (
@@ -231,7 +232,7 @@ function SetPasswordModal({ item, onClose }) {
       busy={busy}
       size="sm"
       icon="fa-solid fa-key"
-      title={`Set a new password for ${item?.name || 'this sub-admin'}`}
+      title={`Set a new password for ${item?.name || 'this partner'}`}
       subtitle="They are signed out at once and sign in again with the new password."
       footer={
         <>
@@ -269,7 +270,7 @@ function ActivityList({ list }) {
       </Alert>
     );
   const items = list.data?.items || [];
-  if (!items.length) return <EmptyState compact icon="fa-solid fa-clock-rotate-left" title="Nothing here yet" message="Actions this sub-admin takes appear here, newest first." />;
+  if (!items.length) return <EmptyState compact icon="fa-solid fa-clock-rotate-left" title="Nothing here yet" message="Actions this partner takes appear here, newest first." />;
   return (
     <ol className={cx('space-y-2.5 transition-opacity', list.reloading && 'opacity-60')} data-testid="activity-list">
       {items.map((a) => {
@@ -363,7 +364,7 @@ export default function SubAdmins() {
   const columns = [
     {
       key: 'name',
-      header: 'Sub-admin',
+      header: 'Partner',
       render: (u) => (
         <div className="flex items-center gap-3">
           <Avatar name={u.name || u.email} size="sm" />
@@ -418,11 +419,11 @@ export default function SubAdmins() {
   return (
     <div data-testid="subadmins-page">
       <PageHeader
-        title="Sub-admins"
+        title="Partners"
         subtitle="People who help you run Nivasa. Each one signs in here and sees only the pages and buttons you tick."
         actions={
           <Button icon="fa-solid fa-plus" onClick={() => setModal({})} disabled={!q.data} data-testid="subadmin-new">
-            New sub-admin
+            New partner
           </Button>
         }
       />
@@ -435,12 +436,12 @@ export default function SubAdmins() {
           error={q.error}
           onRetry={q.reload}
           dim={q.reloading}
-          empty={<EmptyState compact icon="fa-solid fa-user-gear" title="No sub-admins yet" message="Add a sub-admin to share the work — for example, someone who reviews vendor KYC or moderates listings." action={<Button icon="fa-solid fa-plus" onClick={() => setModal({})}>New sub-admin</Button>} />}
+          empty={<EmptyState compact icon="fa-solid fa-user-gear" title="No partners yet" message="Add a partner to share the work — for example, someone who reviews vendor KYC or moderates listings." action={<Button icon="fa-solid fa-plus" onClick={() => setModal({})}>New partner</Button>} />}
         />
       </div>
       <p className="mt-3 text-[11px] leading-relaxed text-brand-muted">
         <Icon name="fa-solid fa-circle-info" className="mr-1" />
-        Permission changes apply at once. Every change here and every action a sub-admin takes is written to the audit log.
+        Permission changes apply at once. Every change here and every action a partner takes is written to the audit log.
       </p>
       <SubAdminModal open={Boolean(modal)} item={modal?.item} catalogue={catalogue} onClose={() => setModal(null)} onSaved={q.reload} />
       <SetPasswordModal item={pwFor} onClose={() => setPwFor(null)} />

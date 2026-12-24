@@ -106,7 +106,7 @@ export function Checkbox({ checked, onChange, label, name }) {
  * File picker with client-side checks (type + size) and an async uploader.
  * `onUpload(file)` must return the uploaded media `{ _id, originalName, size }`.
  */
-export function FileUploader({ files, onChange, onUpload, max = 6, allowPdf = true, label = 'Attach files', hint, disabled, onError }) {
+export function FileUploader({ files, onChange, onUpload, max = 6, allowPdf = true, label = 'Attach files', hint, disabled, onError, testId = 'file-input', name }) {
   const inputRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -142,6 +142,7 @@ export function FileUploader({ files, onChange, onUpload, max = 6, allowPdf = tr
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
+          name={name}
           disabled={disabled || busy || files.length >= max}
           onClick={() => inputRef.current?.click()}
           className="inline-flex items-center gap-2 rounded-lg border border-dashed border-gray-300 bg-gray-50/60 px-3.5 py-2 text-xs font-semibold text-gray-600 hover:border-azea-purple hover:bg-azea-purpleLight hover:text-azea-purple disabled:cursor-not-allowed disabled:opacity-50"
@@ -151,7 +152,7 @@ export function FileUploader({ files, onChange, onUpload, max = 6, allowPdf = tr
         </button>
         <span className="text-[11px] text-azea-muted">{hint || `${allowPdf ? 'JPG, PNG, WEBP or PDF' : 'JPG, PNG or WEBP'} · max 8 MB · up to ${max}`}</span>
       </div>
-      <input ref={inputRef} type="file" className="hidden" multiple={max > 1} accept={allowPdf ? '.jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf' : '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp'} onChange={pick} data-testid="file-input" />
+      <input ref={inputRef} type="file" className="hidden" multiple={max > 1} accept={allowPdf ? '.jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf' : '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp'} onChange={pick} data-testid={testId} />
       {error && (
         <p className="mt-1.5 text-[11px] font-medium text-rose-500" role="alert">
           {error}

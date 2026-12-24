@@ -28,7 +28,7 @@ test.afterAll(async () => {
   await admin?.close();
 });
 
-test('register a society with the 5-step wizard', async () => {
+test('register a society with the 6-step wizard', async () => {
   await page.goto('/register');
   await expect(page.getByRole('heading', { name: 'Register your society' })).toBeVisible();
 
@@ -36,7 +36,6 @@ test('register a society with the 5-step wizard', async () => {
   await page.getByTestId('wizard-next').click();
   await expect(page.getByText('Enter the society name')).toBeVisible();
   await page.fill('#f-societyName', societyName);
-  await page.fill('#f-totalUnits', '24');
   await page.fill('#f-phone', '12345');
   await page.fill('#f-email', `office.${RUN.toLowerCase()}@example.com`);
   await page.getByTestId('wizard-next').click();
@@ -44,7 +43,23 @@ test('register a society with the 5-step wizard', async () => {
   await page.fill('#f-phone', randPhone());
   await page.getByTestId('wizard-next').click();
 
-  // Step 2 — address
+  // Step 2 — property: required facts; Plot hides buildings + floors and asks for plots
+  await page.getByTestId('wizard-next').click();
+  await expect(page.getByText('Choose building or plot')).toBeVisible();
+  await page.getByTestId('propertyType-plot').check();
+  await expect(page.getByText('Total number of plots')).toBeVisible();
+  await expect(page.locator('#f-totalBuildings')).toHaveCount(0);
+  await page.getByTestId('propertyType-building').check();
+  await expect(page.getByText('Total number of flats')).toBeVisible();
+  await page.getByTestId('registrationStatus-registered').check();
+  await page.fill('#f-totalUnits', '24');
+  await page.fill('#f-totalBuildings', '2');
+  await page.fill('#f-totalFloors', '6');
+  await page.fill('#f-promoterName', 'Kiran Joshi');
+  await page.fill('#f-promoterPhone', randPhone());
+  await page.getByTestId('wizard-next').click();
+
+  // Step 3 — address
   await page.fill('#f-addressLine', '7 Lake Road, Opp. Central Park');
   await page.fill('#f-area', 'Kothrud');
   await page.fill('#f-city', 'Pune');
@@ -55,19 +70,23 @@ test('register a society with the 5-step wizard', async () => {
   await page.fill('#f-pincode', '411038');
   await page.getByTestId('wizard-next').click();
 
-  // Step 3 — representative
+  // Step 4 — representative
   await page.fill('#f-repName', 'Kiran Joshi');
   await page.fill('#f-repDesignation', 'Chairman');
   await page.fill('#f-repPhone', randPhone());
   await page.fill('#f-repEmail', repEmail);
   await page.getByTestId('wizard-next').click();
 
-  // Step 4 — documents (real upload)
+  // Step 5 — documents (real upload): the layout plan is required and separate from other documents
+  await page.getByTestId('wizard-next').click();
+  await expect(page.getByText('Upload the sanctioned layout plan')).toBeVisible();
+  await page.getByTestId('layout-plan-input').setInputFiles({ name: 'layout-plan.png', mimeType: 'image/png', buffer: PNG });
+  await expect(page.getByText('layout-plan.png')).toBeVisible();
   await page.getByTestId('file-input').setInputFiles({ name: 'registration-certificate.png', mimeType: 'image/png', buffer: PNG });
   await expect(page.getByText('registration-certificate.png')).toBeVisible();
   await page.getByTestId('wizard-next').click();
 
-  // Step 5 — review + declaration
+  // Step 6 — review + declaration
   await expect(page.getByText(societyName).first()).toBeVisible();
   await page.getByTestId('wizard-submit').click();
   await expect(page.getByText('Please confirm the declaration to submit')).toBeVisible();

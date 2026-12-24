@@ -167,7 +167,7 @@ function UserMenu() {
             <div className="min-w-0">
               <p className="truncate text-xs font-semibold text-gray-800">{user?.name || 'Signed in'}</p>
               <p className="truncate text-[11px] text-gray-400">{user?.email}</p>
-              <p className="mt-1 inline-flex rounded-full bg-brand-light px-2 py-0.5 text-[10px] font-semibold text-brand" data-testid="role-label">{isOwner ? 'Platform owner' : 'Sub-admin'}</p>
+              <p className="mt-1 inline-flex rounded-full bg-brand-light px-2 py-0.5 text-[10px] font-semibold text-brand" data-testid="role-label">{isOwner ? 'Platform owner' : 'Partner'}</p>
             </div>
           </div>
           <div className="py-1">

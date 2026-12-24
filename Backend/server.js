@@ -431,6 +431,19 @@ const ObjectId$5 = Schema$5.Types.ObjectId;
 /** GeoJSON point { type: 'Point', coordinates: [lng, lat] }; the whole object is absent when no location is set. */
 const geoPointField = () => ({ type: { type: String, enum: ['Point'] }, coordinates: { type: [Number], default: undefined } });
 
+/**
+ * Property facts collected when a society is registered (public form or a Partner's "Add society") and copied to the
+ * society on approval. Plot layouts have no buildings / floors; `totalUnits` = flats or plots.
+ */
+const propertyDetailsFields = {
+  propertyType: { type: String, enum: ['building', 'plot'] },
+  registrationStatus: { type: String, enum: ['registered', 'unregistered'] },
+  totalBuildings: { type: Number, min: 1, max: 1000 },
+  totalFloors: { type: Number, min: 1, max: 200 },
+  chiefPromoter: { name: { type: String, trim: true, maxlength: 120 }, phone: String },
+  builder: { name: { type: String, trim: true, maxlength: 160 }, phone: String },
+};
+
 const addressFields = {
   addressLine: { type: String, trim: true, maxlength: 300 },
   area: { type: String, trim: true, maxlength: 120 },
@@ -449,6 +462,12 @@ const registrationSchema = new Schema$5(
     phone: { type: String, required: true },
     email: { type: String, required: true, lowercase: true, trim: true },
     totalUnits: { type: Number, min: 0, max: 100000 },
+    propertyDetails: propertyDetailsFields,
+    // Sanctioned layout plan (upload purpose "registration"), kept apart from the other `documents`.
+    layoutPlan: { type: ObjectId$5, ref: 'UploadedMedia' },
+    // 'platform' = added by the owner or a Partner in Master Admin / the Partner app (Add society).
+    source: { type: String, enum: ['public', 'platform'], default: 'public' },
+    submittedBy: { type: ObjectId$5, ref: 'User', index: true },
     representative: {
       name: { type: String, required: true, trim: true, maxlength: 120 },
       designation: { type: String, trim: true, maxlength: 80 },
@@ -477,6 +496,9 @@ const societySchema = new Schema$5(
     phone: String,
     email: { type: String, lowercase: true, trim: true },
     description: { type: String, maxlength: 2000 },
+    totalUnits: { type: Number, min: 0, max: 100000 },
+    propertyDetails: propertyDetailsFields,
+    layoutPlan: { type: ObjectId$5, ref: 'UploadedMedia' },
     // Branding shown in SocialPanel (public image, upload purpose "society_logo") and the society's map location.
     logo: { type: ObjectId$5, ref: 'UploadedMedia' },
     location: geoPointField(),
@@ -2166,7 +2188,7 @@ async function audit(req, { action, society, targetType, targetId, summary, chan
     action,
     targetType,
     targetId: targetId ? String(targetId) : undefined,
-    summary,
+    summary: summary && String(summary).length > 500 ? `${String(summary).slice(0, 497)}…` : summary, // schema max 500 — never fail the action over a long summary
     changes,
     ip: req?.ip,
     createdAt,
@@ -2464,6 +2486,32 @@ async function finishGateLogin(req, res, user, deviceName) {
   req.actorRole = 'society_gateman';
   await audit(req, { action: 'auth.gate_login', society: society._id, targetType: 'User', targetId: user._id });
   res.json({ ...tokens, user: { _id: user._id, name: user.name, email: user.email }, gate: gatePayload(society, staff) });
+}
+
+/**
+ * Partner (sub-admin) sign-in in the NIVASA app (skills/platform-subadmins → "Partner app"). Same email code step as
+ * other app sign-ins; the session is a panel session, so every /platform route keeps its own permission guard and the
+ * partner sees exactly what Master Admin would show them. The platform owner keeps using Master Admin.
+ */
+function assertPartner(user) {
+  if (user.platformRole === 'sub_admin') return;
+  throw forbidden(user.platformRole === 'super_admin' ? 'The platform owner signs in at the Master Admin panel.' : 'This is not a partner account. Members, vendors and delivery partners sign in on the main sign-in screen.', 'NOT_PARTNER');
+}
+async function partnerLogin(req, res) {
+  const user = await adminPasswordLogin(req.valid.body.email, req.valid.body.password);
+  assertPartner(user);
+  const otp = await maybeLoginOtp(req, user, 'partner', req.valid.body.deviceName);
+  if (otp) return res.status(202).json(otp);
+  return finishPartnerLogin(req, res, user, req.valid.body.deviceName);
+}
+async function finishPartnerLogin(req, res, user, deviceName) {
+  assertPartner(user);
+  if (user.status && user.status !== 'active') throw forbidden('This account is disabled.', 'ACCOUNT_DISABLED');
+  const tokens = await createSession(user, 'panel', { ...meta(req), deviceName });
+  req.user = user;
+  req.actorRole = 'sub_admin';
+  await audit(req, { action: 'auth.partner_app_login', targetType: 'User', targetId: user._id });
+  res.json({ ...tokens, ...(await profilePayload(user)) });
 }
 
 /** Panel sign-in (email + password): society staff use SocialPanel, the platform owner uses Master Admin. */
@@ -3421,12 +3469,15 @@ async function attachRegistrationDocs(ids = []) {
 }
 
 async function submitRegistration(req, res) {
-  const { submit, documents, location, ...data } = req.valid.body;
+  const { submit, documents, location, layoutPlan, ...data } = req.valid.body;
   const accessKey = randomToken(12);
   const referenceCode = `SR-${new Date().getFullYear()}-${shortCode(6)}`;
   const docIds = await attachRegistrationDocs(documents);
-  const reg = await SocietyRegistration.create({ ...data, ...locationFields(location), documents: docIds, referenceCode, accessKeyHash: sha256(accessKey), status: submit ? 'submitted' : 'draft', submittedAt: submit ? new Date() : undefined });
-  if (docIds.length) await UploadedMedia.updateMany({ _id: { $in: docIds } }, { attachedTo: `registration:${reg._id}` });
+  const [planId] = layoutPlan ? await attachRegistrationDocs([layoutPlan]) : [];
+  if (planId && docIds.some((d) => String(d) === String(planId))) throw badRequest('Upload the layout plan separately from the other documents');
+  const reg = await SocietyRegistration.create({ ...data, ...locationFields(location), documents: docIds, layoutPlan: planId, referenceCode, accessKeyHash: sha256(accessKey), status: submit ? 'submitted' : 'draft', submittedAt: submit ? new Date() : undefined });
+  const attached = [...docIds, ...(planId ? [planId] : [])];
+  if (attached.length) await UploadedMedia.updateMany({ _id: { $in: attached } }, { attachedTo: `registration:${reg._id}` });
   // The access key is shown once; only its hash is stored.
   res.status(201).json({ ...presentRegistration(reg), accessKey, message: 'Save your reference code and access key to check status later.' });
 }
@@ -3480,10 +3531,15 @@ async function activateRegistration(req, res) {
 }
 
 async function updateRegistration(req, res) {
-  const { referenceCode, accessKey, submit, documents, location, ...data } = req.valid.body;
+  const { referenceCode, accessKey, submit, documents, location, layoutPlan, ...data } = req.valid.body;
   const reg = await findRegistration(referenceCode, accessKey);
   if (!['draft', 'rejected'].includes(reg.status)) throw badRequest('Only drafts or rejected applications can be edited');
   Object.assign(reg, data);
+  if (layoutPlan && String(layoutPlan) !== String(reg.layoutPlan || '')) {
+    const [planId] = await attachRegistrationDocs([layoutPlan]);
+    reg.layoutPlan = planId;
+    await UploadedMedia.updateOne({ _id: planId }, { attachedTo: `registration:${reg._id}` });
+  }
   if (location === null) {
     reg.location = undefined;
     reg.locationLabel = undefined;
@@ -4457,11 +4513,12 @@ async function optionalAuth(req, res, next) {
  */
 const PLATFORM_PERMISSIONS = [
   { area: 'dashboard', label: 'Dashboard', viewOnly: true, view: 'See platform totals and insights' },
-  { area: 'applications', label: 'Society applications', view: 'See applications', manage: 'Approve, reject, mark under review' },
+  { area: 'applications', label: 'Society applications', view: 'See applications', manage: 'Approve, reject, mark under review (not ones they added)' },
+  { area: 'onboarding', label: 'Add societies', view: 'See the societies they added and their status', manage: 'Add a new society (property details, layout plan) — sent for approval' },
   { area: 'societies', label: 'Societies', view: 'See societies and open their workspace (read only)', manage: 'Suspend / reactivate, payments, add society admins, act inside a society' },
   { area: 'members', label: 'Members directory', view: 'See members and profiles (masked)', manage: 'Reveal details, set password, sign out, change mobile, move membership' },
   { area: 'accounts', label: 'Accounts', view: 'See all accounts', manage: 'Enable / disable accounts' },
-  { area: 'vendors', label: 'Vendors & KYC', view: 'See vendors, KYC (masked) and their rates', manage: 'Add vendors, enter KYC + documents, approve / reject KYC, reveal KYC details, Cashfree payout account, set commission and member discount' },
+  { area: 'vendors', label: 'Vendors & KYC', view: 'See vendors, KYC (masked) and their rates', manage: 'Add vendors, enter KYC + documents, reject KYC, reveal KYC details (rates, KYC approval and Cashfree stay with the owner)' },
   { area: 'service_bookings', label: 'Service bookings', viewOnly: true, view: 'See service bookings and settlement' },
   { area: 'orders', label: 'Product orders', viewOnly: true, view: 'See product orders, delivery status and settlement' },
   { area: 'earnings', label: 'Earnings', viewOnly: true, view: 'See NIVASA commission earnings and vendor earnings' },
@@ -4748,6 +4805,24 @@ const updateMe = z.object({ name: text(120, 2).optional(), email: email.optional
 const pushToken = z.object({ token: z.string().regex(/^(ExponentPushToken|ExpoPushToken)\[.+\]$/, 'Invalid Expo push token'), platform: z.enum(['android', 'ios', 'web']).default('android') });
 
 // ---------- public ----------
+const propertyDetailsBody = z
+  .object({
+    propertyType: z.enum(['building', 'plot']),
+    registrationStatus: z.enum(['registered', 'unregistered']),
+    totalBuildings: z.number().int().min(1).max(1000).optional(),
+    totalFloors: z.number().int().min(1).max(200).optional(),
+    chiefPromoter: z.object({ name: text(120, 2), phone }),
+    builder: z.object({ name: optText(160), phone: phone.optional().or(z.literal('').transform(() => undefined)) }).optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.propertyType === 'building') {
+      if (!d.totalBuildings) ctx.addIssue({ code: 'custom', path: ['totalBuildings'], message: 'Enter the number of buildings' });
+      if (!d.totalFloors) ctx.addIssue({ code: 'custom', path: ['totalFloors'], message: 'Enter the number of floors' });
+    }
+    if (d.builder?.phone && !d.builder?.name) ctx.addIssue({ code: 'custom', path: ['builder', 'name'], message: 'Enter the builder / developer name' });
+  })
+  // A plot layout has no buildings or floors.
+  .transform((d) => (d.propertyType === 'plot' ? { ...d, totalBuildings: undefined, totalFloors: undefined } : d));
 const registration = z.object({
   societyName: text(160, 3),
   addressLine: text(300, 5),
@@ -4759,10 +4834,14 @@ const registration = z.object({
   email,
   totalUnits: z.number().int().min(1).max(100000).optional(),
   representative: z.object({ name: text(120, 2), designation: optText(80), phone, email }),
+  propertyDetails: propertyDetailsBody.optional(),
+  layoutPlan: objectId.optional(),
   documents: mediaIds,
   location: geoInput.optional(),
   submit: z.boolean().default(true),
 });
+/** Partner / owner "Add society" (always submitted for approval): the property facts, layout plan and location are required. */
+const platformRegistration = registration.omit({ submit: true }).extend({ totalUnits: z.number().int().min(1).max(100000), propertyDetails: propertyDetailsBody, layoutPlan: objectId, location: geoInput }).strict();
 const registrationStatus = z.object({ referenceCode: z.string().trim().toUpperCase().min(6).max(30), accessKey: z.string().trim().min(8).max(100) });
 const registrationActivate = registrationStatus.extend({ password: z.string().min(10).max(200) });
 const registrationUpdate = patchOf(registration).extend({ referenceCode: z.string().trim().toUpperCase(), accessKey: z.string().min(8).max(100), submit: z.boolean().default(false), location: geoInput.nullable().optional() });
@@ -5008,6 +5087,7 @@ router.post('/auth/admin/login', loginLimiter, validate({ body: adminLogin }), a
 router.post('/auth/resident/register', loginLimiter, validate({ body: residentRegisterBody }), residentRegister);
 router.post('/auth/resident/login', loginLimiter, validate({ body: residentLoginBody }), residentLogin);
 router.post('/auth/gate/login', loginLimiter, validate({ body: gateLoginBody }), gateLogin);
+router.post('/auth/partner/login', loginLimiter, validate({ body: gateLoginBody }), partnerLogin);
 router.post('/auth/password/setup', loginLimiter, validate({ body: passwordSetup }), completePasswordSetup);
 router.post('/auth/password/reset-request', loginLimiter, validate({ body: passwordResetRequest }), requestPasswordReset);
 router.post('/auth/logout', authenticateAny, logout);
@@ -6356,7 +6436,7 @@ async function adminVendorUpload(req, res) {
 // ---------- sub-admin activity (owner only) ----------
 async function subAdminActivity(req, res) {
   const u = await User.findOne({ _id: req.valid.params.id, platformRole: 'sub_admin' }).select('name email').lean();
-  if (!u) throw notFound('Sub-admin');
+  if (!u) throw notFound('Partner');
   const filter = { actor: u._id };
   if (req.query.action) filter.action = new RegExp(`^${escapeRegex(String(req.query.action))}`);
   const page = await pagedFind(AuditLog, filter, req.valid.query, { select: '-hash', populate: [{ path: 'society', select: 'name' }] });
@@ -9237,7 +9317,7 @@ async function overview(_req, res) {
   // Sidebar badges for sub-admins: drop every number from an area they can't see.
   if (_req.user.platformRole !== 'super_admin') {
     for (const [key, perm] of Object.entries(OVERVIEW_COUNT_PERMS)) if (!platformAllows(_req.user, perm)) delete body.counts[key];
-    delete body.counts.subAdminPayouts; // owner only (Sub-admin payouts page)
+    delete body.counts.subAdminPayouts; // owner only (Partner payouts page)
     if (!platformAllows(_req.user, 'payments.view')) {
       delete body.payments30d;
       delete body.billing;
@@ -9251,16 +9331,53 @@ async function listRegistrations(req, res) {
   const q = req.valid.query;
   const filter = q.status ? { status: q.status } : { status: { $in: ['submitted', 'under_review'] } };
   if (q.q) filter.$or = [{ societyName: new RegExp(escapeRegex(q.q), 'i') }, { referenceCode: q.q.toUpperCase() }, { city: new RegExp(escapeRegex(q.q), 'i') }];
-  res.json(await pagedFind(SocietyRegistration, filter, q, { sortable: ['createdAt', 'submittedAt'] }));
+  const page = await pagedFind(SocietyRegistration, filter, q, { sortable: ['createdAt', 'submittedAt'] });
+  await SocietyRegistration.populate(page.items, { path: 'submittedBy', select: 'name platformRole' });
+  res.json(page);
 }
 
 async function getRegistration(req, res) {
-  const r = await SocietyRegistration.findById(req.valid.params.id).populate('documents').populate('reviewedBy', 'name').lean();
+  const r = await SocietyRegistration.findById(req.valid.params.id).populate('documents').populate('layoutPlan').populate('reviewedBy', 'name').populate('submittedBy', 'name platformRole').lean();
   if (!r) throw notFound('Registration');
-  res.json({ ...r, documents: presentMedia(r.documents), location: presentLocation(r), locationLabel: undefined });
+  res.json({ ...r, documents: presentMedia(r.documents), layoutPlan: r.layoutPlan ? presentMedia([r.layoutPlan])[0] : null, location: presentLocation(r), locationLabel: undefined });
+}
+
+/** Master Admin / Partner app "Add society": an application submitted for approval (permission onboarding.manage). */
+async function createPlatformRegistration(req, res) {
+  const { documents, location, layoutPlan, ...data } = req.valid.body;
+  const docIds = await attachRegistrationDocs(documents);
+  const [planId] = await attachRegistrationDocs([layoutPlan]);
+  if (docIds.some((d) => String(d) === String(planId))) throw badRequest('Upload the layout plan separately from the other documents');
+  const referenceCode = `SR-${new Date().getFullYear()}-${shortCode(6)}`;
+  // Nobody needs the public access key here: status shows in the Partner's "Added by me" list; approval emails the setup link.
+  const reg = await SocietyRegistration.create({ ...data, ...locationFields(location), documents: docIds, layoutPlan: planId, referenceCode, accessKeyHash: sha256(randomToken(12)), status: 'submitted', submittedAt: new Date(), source: 'platform', submittedBy: req.user._id });
+  await UploadedMedia.updateMany({ _id: { $in: [...docIds, planId] } }, { attachedTo: `registration:${reg._id}` });
+  await audit(req, { action: 'registration.created_by_platform', targetType: 'SocietyRegistration', targetId: reg._id, summary: `${reg.societyName} (${reg.referenceCode})` });
+  res.status(201).json({ _id: reg._id, referenceCode: reg.referenceCode, status: reg.status, societyName: reg.societyName });
+}
+
+/** Applications this caller added (Partner "Added by me"), any status. */
+async function listMyRegistrations(req, res) {
+  const q = req.valid.query;
+  const filter = { submittedBy: req.user._id };
+  if (q.status) filter.status = q.status;
+  if (q.q) filter.$or = [{ societyName: new RegExp(escapeRegex(q.q), 'i') }, { referenceCode: q.q.toUpperCase() }];
+  const page = await pagedFind(SocietyRegistration, filter, q, { sortable: ['createdAt', 'submittedAt'] });
+  res.json({ ...page, items: page.items.map((r) => ({ _id: r._id, referenceCode: r.referenceCode, societyName: r.societyName, city: r.city, status: r.status, submittedAt: r.submittedAt, reviewedAt: r.reviewedAt, decisionReason: r.status === 'rejected' ? r.decisionReason : undefined, society: r.society, propertyType: r.propertyDetails?.propertyType, totalUnits: r.totalUnits })) });
+}
+
+async function uploadPlatformRegistrationDocument(req, res) {
+  const media = await storeUpload(req.file, { owner: req.user._id, purpose: 'registration' });
+  res.status(201).json({ _id: media._id, mimeType: media.mimeType, size: media.size, originalName: media.originalName });
+}
+
+/** A Partner can't approve or reject an application they added themselves (the owner can). */
+function assertNotOwnApplication(req, r) {
+  if (r?.submittedBy && String(r.submittedBy) === String(req.user._id) && req.user.platformRole !== 'super_admin') throw new AppError(403, 'OWN_APPLICATION', 'You added this society, so someone else has to approve or reject it.');
 }
 
 async function markUnderReview(req, res) {
+  assertNotOwnApplication(req, await SocietyRegistration.findById(req.valid.params.id).select('submittedBy').lean());
   const r = await SocietyRegistration.findOneAndUpdate({ _id: req.valid.params.id, status: 'submitted' }, { status: 'under_review', reviewedBy: req.user._id }, { returnDocument: 'after' });
   if (!r) throw badRequest('Only submitted applications can be moved to review');
   await audit(req, { action: 'registration.under_review', targetType: 'SocietyRegistration', targetId: r._id, summary: r.societyName });
@@ -9268,6 +9385,7 @@ async function markUnderReview(req, res) {
 }
 
 async function rejectRegistration(req, res) {
+  assertNotOwnApplication(req, await SocietyRegistration.findById(req.valid.params.id).select('submittedBy').lean());
   const r = await SocietyRegistration.findOneAndUpdate({ _id: req.valid.params.id, status: { $in: ['submitted', 'under_review'] } }, { status: 'rejected', decisionReason: req.valid.body.reason, reviewedBy: req.user._id, reviewedAt: new Date() }, { returnDocument: 'after' });
   if (!r) throw badRequest('This application is not awaiting a decision');
   await audit(req, { action: 'registration.rejected', targetType: 'SocietyRegistration', targetId: r._id, summary: `${r.societyName}: ${req.valid.body.reason}` });
@@ -9280,11 +9398,12 @@ async function approveRegistration(req, res) {
   const outcome = await mongoose.connection.transaction(async (session) => {
     const r = await SocietyRegistration.findOne({ _id: req.valid.params.id, status: { $in: ['submitted', 'under_review'] } }).session(session);
     if (!r) throw badRequest('This application is not awaiting a decision');
+    assertNotOwnApplication(req, r);
     let user = await User.findOne({ email: r.representative.email }).session(session);
     if (isPlatformAdmin(user)) throw badRequest('The representative email belongs to a platform administrator');
     if (!user) [user] = await User.create([{ name: r.representative.name, email: r.representative.email, status: 'pending_setup' }], { session });
     const [society] = await Society.create(
-      [{ name: r.societyName, code: `SOC${shortCode(5)}`, addressLine: r.addressLine, area: r.area, city: r.city, state: r.state, pincode: r.pincode, phone: r.phone, email: r.email, registration: r._id, ...locationFields(presentLocation(r)) }],
+      [{ name: r.societyName, code: `SOC${shortCode(5)}`, addressLine: r.addressLine, area: r.area, city: r.city, state: r.state, pincode: r.pincode, phone: r.phone, email: r.email, registration: r._id, totalUnits: r.totalUnits, propertyDetails: r.propertyDetails?.propertyType ? r.propertyDetails : undefined, layoutPlan: r.layoutPlan, ...locationFields(presentLocation(r)) }],
       { session },
     );
     await SocietyStaff.create([{ society: society._id, user: user._id, role: 'admin', title: r.representative.designation, addedBy: req.user._id }], { session });
@@ -9324,8 +9443,9 @@ async function listSocieties(req, res) {
 }
 
 async function getSociety(req, res) {
-  const s = await Society.findById(req.valid.params.id).populate('logo').lean();
+  const s = await Society.findById(req.valid.params.id).populate('logo').populate('layoutPlan').lean();
   if (!s) throw notFound('Society');
+  s.layoutPlan = s.layoutPlan ? presentMedia([s.layoutPlan])[0] : null;
   const [staff, residents, invoices] = await Promise.all([
     SocietyStaff.find({ society: s._id }).populate('user', 'name email phone status lastLoginAt').lean(),
     SocietyMembership.countDocuments({ society: s._id, status: 'approved' }),
@@ -9405,7 +9525,7 @@ async function setUserStatus(req, res) {
   const u = await User.findById(req.valid.params.id);
   if (!u) throw notFound('User');
   if (u.platformRole === 'super_admin') throw forbidden('Super admin accounts are managed from the server console');
-  if (u.platformRole === 'sub_admin') throw forbidden('Sub-admin accounts are managed on the Sub-admins page');
+  if (u.platformRole === 'sub_admin') throw forbidden('Partner accounts are managed on the Partners page');
   if (status === 'active' && u.status === 'pending_setup') throw badRequest('This account has not completed setup');
   u.status = status;
   u.disabledReason = status === 'disabled' ? req.valid.body?.reason : undefined;
@@ -9946,7 +10066,7 @@ const membershipMove = z.object({ flatId: objectId, residentType: z.enum(['owner
 
 const subAdminPermissions = z.array(z.string().max(40)).max(60).transform(normalizePlatformPermissions);
 const subAdminCreate = z.object({ name: text(120, 2), email, password: z.string().min(10).max(200), permissions: subAdminPermissions });
-const subAdminUpdate = z.object({ name: text(120, 2).optional(), permissions: subAdminPermissions.optional() }).refine((b) => b.name !== undefined || b.permissions !== undefined, 'Nothing to change');
+const subAdminUpdate = z.object({ name: text(120, 2).optional(), email: email.optional(), permissions: subAdminPermissions.optional() }).refine((b) => b.name !== undefined || b.email !== undefined || b.permissions !== undefined, 'Nothing to change');
 const subAdminStatus = z.object({ status: z.enum(['active', 'disabled']) });
 const subAdminPassword = z.object({ password: z.string().min(10).max(200) });
 
@@ -9954,7 +10074,7 @@ const presentSubAdmin = (u) => ({ _id: u._id, name: u.name, email: u.email, stat
 
 async function findSubAdmin(id) {
   const u = await User.findOne({ _id: id, platformRole: 'sub_admin' });
-  if (!u) throw notFound('Sub-admin');
+  if (!u) throw notFound('Partner');
   return u;
 }
 
@@ -9967,7 +10087,7 @@ async function createSubAdmin(req, res) {
   const { name, email: mail, password, permissions } = req.valid.body;
   if (!permissions.length) throw badRequest('Tick at least one permission');
   validatePasswordStrength(password);
-  if (await User.exists({ email: mail })) throw conflict('This email already has an account. Use a different email for the sub-admin.', 'EMAIL_TAKEN');
+  if (await User.exists({ email: mail })) throw conflict('This email already has an account. Use a different email for the partner.', 'EMAIL_TAKEN');
   const u = await User.create({ name, email: mail, passwordHash: await hashPassword(password), platformRole: 'sub_admin', platformPermissions: permissions, status: 'active' });
   await audit(req, { action: 'platform.subadmin_created', targetType: 'User', targetId: u._id, summary: `${mail} · ${permissions.join(', ')}` });
   res.status(201).json(presentSubAdmin(u));
@@ -9975,13 +10095,20 @@ async function createSubAdmin(req, res) {
 
 async function updateSubAdmin(req, res) {
   const u = await findSubAdmin(req.valid.params.id);
-  const { name, permissions } = req.valid.body;
-  if (permissions && !permissions.length) throw badRequest('Tick at least one permission (or disable the sub-admin)');
+  const { name, email: mail, permissions } = req.valid.body;
+  if (permissions && !permissions.length) throw badRequest('Tick at least one permission (or disable the partner)');
+  // New sign-in email (owner only): must be free; the partner is signed out everywhere and signs in with the new one.
+  const oldEmail = u.email;
+  const emailChanged = mail !== undefined && mail !== u.email;
+  if (emailChanged && (await User.exists({ email: mail, _id: { $ne: u._id } }))) throw conflict('This email already has an account. Use a different email for the partner.', 'EMAIL_TAKEN');
   if (name !== undefined) u.name = name;
+  if (emailChanged) u.email = mail;
   if (permissions) u.platformPermissions = permissions;
   await u.save();
-  await audit(req, { action: 'platform.subadmin_updated', targetType: 'User', targetId: u._id, summary: permissions ? permissions.join(', ') : 'name' });
-  res.json(presentSubAdmin(u));
+  if (emailChanged) await revokeAllSessions(u._id, 'admin_email_changed');
+  const summary = [emailChanged && `email ${oldEmail} → ${mail}`, permissions && permissions.join(', '), name !== undefined && 'name'].filter(Boolean).join(' · ');
+  await audit(req, { action: 'platform.subadmin_updated', targetType: 'User', targetId: u._id, summary, changes: emailChanged ? { email: { from: oldEmail, to: mail } } : undefined });
+  res.json({ ...presentSubAdmin(u), signedOut: emailChanged });
 }
 
 async function setSubAdminStatus(req, res) {
@@ -10025,6 +10152,9 @@ platformRouter.post('/users/:id/sign-out-all', requirePlatformPerm('members.mana
 platformRouter.post('/users/:id/phone', requirePlatformPerm('members.manage'), id, validate({ body: reasonedPhone }), changeUserPhone);
 platformRouter.post('/memberships/:id/move', requirePlatformPerm('members.manage'), id, validate({ body: membershipMove }), moveMembership);
 platformRouter.get('/society-registrations', requirePlatformPerm('applications.view'), page, listRegistrations);
+platformRouter.post('/society-registrations', requirePlatformPerm('onboarding.manage'), validate({ body: platformRegistration }), createPlatformRegistration);
+platformRouter.post('/society-registrations/uploads', requirePlatformPerm('onboarding.manage'), drainUnreadBody, uploadLimiter, uploadMiddleware, uploadPlatformRegistrationDocument);
+platformRouter.get('/my-society-registrations', requirePlatformPerm('onboarding.view'), page, listMyRegistrations);
 platformRouter.get('/society-registrations/:id', requirePlatformPerm('applications.view'), id, getRegistration);
 platformRouter.post('/society-registrations/:id/review', requirePlatformPerm('applications.manage'), id, markUnderReview);
 platformRouter.post('/society-registrations/:id/approve', requirePlatformPerm('applications.manage'), id, validate({ body: decision }), approveRegistration);
@@ -10065,7 +10195,7 @@ platformRouter.get('/payments', requirePlatformPerm('payments.view'), page, list
 // ======================= Sub-admin earnings (skills/subadmin-earnings) =======================
 /** Routes only a sub-admin uses (their own wallet). The owner sees every wallet through owner-only routes. */
 function requireSubAdmin(req, _res, next) {
-  if (req.user?.platformRole !== 'sub_admin') throw forbidden('Only sub-admins have an earnings wallet.', 'SUB_ADMIN_ONLY');
+  if (req.user?.platformRole !== 'sub_admin') throw forbidden('Only partners have an earnings wallet.', 'SUB_ADMIN_ONLY');
   next();
 }
 
@@ -10094,7 +10224,7 @@ const payoutDecisionBody = z
   .strict()
   .superRefine((v, ctx) => {
     if (v.decision === 'paid' && !v.reference) ctx.addIssue({ code: 'custom', path: ['reference'], message: 'Enter the bank / UPI transaction reference (UTR)' });
-    if (v.decision === 'rejected' && !v.note) ctx.addIssue({ code: 'custom', path: ['note'], message: 'Tell the sub-admin why' });
+    if (v.decision === 'rejected' && !v.note) ctx.addIssue({ code: 'custom', path: ['note'], message: 'Tell the partner why' });
   });
 
 /** Wallet = shares on payments still paid (a refund drops the share) − withdrawals paid; open request is held back. */
@@ -10161,7 +10291,7 @@ async function myEarnings(req, res) {
 
 async function subAdminEarningsForOwner(req, res) {
   const u = await User.findOne({ _id: req.valid.params.id, platformRole: 'sub_admin' }).select('name email').lean();
-  if (!u) throw notFound('Sub-admin');
+  if (!u) throw notFound('Partner');
   res.json({ subAdmin: { _id: u._id, name: u.name, email: u.email }, ...(await subAdminEarningsPayload(u._id)) });
 }
 
@@ -10221,10 +10351,10 @@ async function setVendorSubAdminShare(req, res) {
   const user = await vendorUser(req.valid.params.id);
   const p = await VendorProfile.findOne({ user: user._id }).select('createdBy subAdminShareBps').lean();
   const creator = p?.createdBy ? await User.findOne({ _id: p.createdBy, platformRole: 'sub_admin' }).select('name').lean() : null;
-  if (!creator) throw conflict('This vendor was not added by a sub-admin, so there is no sub-admin share to set.', 'NOT_ADDED_BY_SUBADMIN');
+  if (!creator) throw conflict('This vendor was not added by a partner, so there is no partner share to set.', 'NOT_ADDED_BY_SUBADMIN');
   const bps = Math.round(req.valid.body.sharePercent * 100);
   await VendorProfile.updateOne({ _id: p._id }, { $set: { subAdminShareBps: bps } });
-  await audit(req, { action: 'platform.vendor_subadmin_share', targetType: 'User', targetId: user._id, summary: `${creator.name || 'Sub-admin'} gets ${bps / 100}% of NIVASA's net`, changes: { before: (p.subAdminShareBps || 0) / 100, after: bps / 100 } });
+  await audit(req, { action: 'platform.vendor_subadmin_share', targetType: 'User', targetId: user._id, summary: `${creator.name || 'Partner'} gets ${bps / 100}% of NIVASA's net`, changes: { before: (p.subAdminShareBps || 0) / 100, after: bps / 100 } });
   res.json({ subAdminShare: { subAdmin: { _id: creator._id, name: creator.name || null }, sharePercent: bps / 100 } });
 }
 
@@ -10316,6 +10446,7 @@ async function verifyLoginOtp(req, res) {
   const user = await User.findById(c.user);
   if (!user) throw unauthorized('This account can’t sign in.', 'INVALID_CREDENTIALS');
   if (c.meta?.client === 'gate') return finishGateLogin(req, res, user, c.meta.deviceName);
+  if (c.meta?.client === 'partner') return finishPartnerLogin(req, res, user, c.meta.deviceName);
   // Everything checked at the password step is checked again: the account may have changed meanwhile.
   await assertAppAccount(user, { accountType: c.meta?.accountType });
   const tokens = await createSession(user, 'mobile', { ...meta(req), deviceName: c.meta?.deviceName });
@@ -10688,11 +10819,30 @@ const bannerUpdateBody = z
   .object({ title: z.string().trim().max(120).nullable().optional(), active: z.boolean().optional(), sort: z.number().int().min(0).max(1000).optional() })
   .strict()
   .refine((v) => Object.keys(v).length > 0, 'Change at least one field');
+// Banner size on the app screen, per audience (Master Admin → Banners → Display). Shape = width : height.
+const BANNER_SHAPES = { wide: { label: 'Wide 3:1', ratio: 3 }, standard: { label: 'Standard 5:2', ratio: 2.5 }, tall: { label: 'Tall 2:1', ratio: 2 }, photo: { label: 'Photo 16:9', ratio: 16 / 9 } };
+const BANNER_DISPLAY_DEFAULT = { shape: 'standard', fullWidth: false };
+const bannerDisplayBody = z.object({ shape: z.enum(Object.keys(BANNER_SHAPES)), fullWidth: z.boolean() }).strict();
+async function bannerDisplay(audience) {
+  const v = await platformSetting(`banners.display.${audience}`, null);
+  const shape = BANNER_SHAPES[v?.shape] ? v.shape : BANNER_DISPLAY_DEFAULT.shape;
+  return { shape, aspectRatio: BANNER_SHAPES[shape].ratio, fullWidth: typeof v?.fullWidth === 'boolean' ? v.fullWidth : BANNER_DISPLAY_DEFAULT.fullWidth };
+}
+async function setBannerDisplay(req, res) {
+  const audience = req.params.audience;
+  if (!['member', 'vendor'].includes(audience)) throw notFound('Banner screen');
+  const value = req.valid.body;
+  await PlatformSetting.findOneAndUpdate({ key: `banners.display.${audience}` }, { value, updatedBy: req.user._id }, { upsert: true });
+  await audit(req, { action: 'platform.banner_display', targetType: 'PlatformSetting', targetId: `banners.display.${audience}`, summary: `${audience} banners: ${BANNER_SHAPES[value.shape].label}${value.fullWidth ? ', full width' : ''}`, changes: value });
+  res.json(await bannerDisplay(audience));
+}
+
 const presentBanner = (b) => ({ _id: b._id, audience: b.audience, title: b.title || null, active: b.active, sort: b.sort, imageUrl: mediaUrl(b.image), createdAt: b.createdAt });
 
 async function listBannersPlatform(_req, res) {
   const items = await Banner.find({}).populate('image').sort({ sort: 1, createdAt: 1 }).lean();
-  res.json({ member: items.filter((b) => b.audience === 'member').map(presentBanner), vendor: items.filter((b) => b.audience === 'vendor').map(presentBanner), limit: BANNER_LIMIT });
+  const [member, vendor] = await Promise.all([bannerDisplay('member'), bannerDisplay('vendor')]);
+  res.json({ member: items.filter((b) => b.audience === 'member').map(presentBanner), vendor: items.filter((b) => b.audience === 'vendor').map(presentBanner), limit: BANNER_LIMIT, display: { member, vendor }, shapes: Object.entries(BANNER_SHAPES).map(([key, v]) => ({ key, label: v.label, aspectRatio: v.ratio })) });
 }
 
 async function uploadBannerImage(req, res) {
@@ -10734,14 +10884,15 @@ async function deleteBanner(req, res) {
 /** App: active banners for the caller's own screen (members → member home, vendors → vendor dashboard). */
 async function appBanners(req, res) {
   const audience = req.user.accountType === 'vendor' ? 'vendor' : req.user.accountType === 'delivery' ? null : 'member';
-  if (!audience) return res.json({ items: [] });
-  const items = await Banner.find({ audience, active: true }).populate('image').sort({ sort: 1, createdAt: 1 }).limit(BANNER_LIMIT).lean();
-  res.json({ items: items.filter((b) => b.image).map((b) => ({ _id: b._id, title: b.title || null, imageUrl: mediaUrl(b.image) })) });
+  if (!audience) return res.json({ items: [], display: { ...BANNER_DISPLAY_DEFAULT, aspectRatio: BANNER_SHAPES.standard.ratio } });
+  const [items, display] = await Promise.all([Banner.find({ audience, active: true }).populate('image').sort({ sort: 1, createdAt: 1 }).limit(BANNER_LIMIT).lean(), bannerDisplay(audience)]);
+  res.json({ items: items.filter((b) => b.image).map((b) => ({ _id: b._id, title: b.title || null, imageUrl: mediaUrl(b.image) })), display });
 }
 
 platformRouter.get('/banners', requirePlatformPerm('banners.view'), listBannersPlatform);
 platformRouter.post('/banners/uploads', requirePlatformPerm('banners.manage'), drainUnreadBody, uploadLimiter, uploadMiddleware, uploadBannerImage);
 platformRouter.post('/banners', requirePlatformPerm('banners.manage'), validate({ body: bannerCreateBody }), createBanner);
+platformRouter.put('/banners/display/:audience', requirePlatformPerm('banners.manage'), validate({ body: bannerDisplayBody }), setBannerDisplay);
 platformRouter.patch('/banners/:id', requirePlatformPerm('banners.manage'), id, validate({ body: bannerUpdateBody }), updateBanner);
 platformRouter.delete('/banners/:id', requirePlatformPerm('banners.manage'), id, deleteBanner);
 router.get('/banners', authenticate, appBanners);

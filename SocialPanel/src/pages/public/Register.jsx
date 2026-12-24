@@ -2,30 +2,33 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { api, saveBlob } from '../../lib/api.js';
 import { formatBytes, formatDateTime } from '../../lib/format.js';
-import { contactPhoneRule, emailRule, intRange, maxLen, minLen, normalizePhone, phoneRule, pinRule, req, runRules } from '../../lib/validation.js';
+import { contactPhoneRule, emailRule, maxLen, minLen, normalizePhone, phoneRule, pinRule, req, runRules } from '../../lib/validation.js';
 import { Alert, Button, CopyField, cx, Icon } from '../../components/ui.jsx';
 import { Checkbox, Field, FileUploader, Input, Select } from '../../components/Form.jsx';
 import { PublicLayout } from '../../layout/PublicLayout.jsx';
 import { INDIAN_STATES } from '../../lib/india.js';
 import { formatCoord, locationPayload } from '../../lib/location.js';
 import { LocationPicker } from '../../components/LocationPicker.jsx';
+import { EMPTY_PROPERTY, PROPERTY_TYPES, REGISTRATION_STATUSES, propertyErrors, propertyPayload, propertyTypeLabel, registrationStatusLabel, unitsLabel } from '../../lib/propertyDetails.js';
 
 export { INDIAN_STATES };
 
 const STEPS = [
   { key: 'society', title: 'Society details', icon: 'fa-regular fa-building' },
+  { key: 'property', title: 'Property', icon: 'fa-solid fa-city' },
   { key: 'address', title: 'Address', icon: 'fa-solid fa-location-dot' },
   { key: 'rep', title: 'Representative', icon: 'fa-regular fa-user' },
   { key: 'docs', title: 'Documents', icon: 'fa-regular fa-file-lines' },
   { key: 'review', title: 'Review & submit', icon: 'fa-solid fa-check-double' },
 ];
 
-const EMPTY = { societyName: '', totalUnits: '', phone: '', email: '', addressLine: '', area: '', city: '', state: '', pincode: '', repName: '', repDesignation: '', repPhone: '', repEmail: '', location: null };
+const STEP_INDEX = Object.fromEntries(STEPS.map((s, i) => [s.key, i]));
+
+const EMPTY = { ...EMPTY_PROPERTY, societyName: '', phone: '', email: '', addressLine: '', area: '', city: '', state: '', pincode: '', repName: '', repDesignation: '', repPhone: '', repEmail: '', location: null };
 
 const RULES = {
   society: {
     societyName: [req('Enter the society name'), minLen(3), maxLen(160)],
-    totalUnits: [intRange(1, 100000, 'Enter a whole number of units (1–100000)')],
     phone: [req('Enter the society contact number'), contactPhoneRule()],
     email: [req('Enter the society email address'), emailRule()],
   },
@@ -80,6 +83,31 @@ function TextField({ label, name, values, errors, onChange, required, hint, clas
   return (
     <Field label={label} required={required} error={errors[name]} hint={hint} htmlFor={`f-${name}`} className={className}>
       <Input id={`f-${name}`} name={name} value={values[name]} onChange={(e) => onChange(name, e.target.value)} invalid={Boolean(errors[name])} {...rest} />
+    </Field>
+  );
+}
+
+/** Two or more radio cards (property type, registration status); the first input carries id f-<name> for focus. */
+function ChoiceField({ label, name, options, values, errors, onChange, required, hint }) {
+  return (
+    <Field label={label} required={required} error={errors[name]} hint={hint} htmlFor={`f-${name}`}>
+      <div role="radiogroup" aria-label={label} className="grid grid-cols-2 gap-2">
+        {options.map((o, i) => {
+          const on = values[name] === o.value;
+          return (
+            <label key={o.value} className={cx('flex cursor-pointer items-start gap-2.5 rounded-xl border px-3.5 py-3 transition-colors focus-within:ring-2 focus-within:ring-azea-purple/30', on ? 'border-azea-purple bg-azea-purpleLight/60' : errors[name] ? 'border-rose-300 bg-white' : 'border-gray-200 bg-white hover:border-azea-purple/50')}>
+              <input type="radio" id={i === 0 ? `f-${name}` : undefined} name={name} value={o.value} checked={on} onChange={() => onChange(name, o.value)} className="mt-0.5 h-3.5 w-3.5 accent-[#705ec8]" data-testid={`${name}-${o.value}`} />
+              <span className="min-w-0">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-gray-700">
+                  {o.icon && <Icon name={o.icon} className="text-[11px] text-azea-purple" />}
+                  {o.label}
+                </span>
+                {o.hint && <span className="mt-0.5 block text-[11px] leading-snug text-azea-muted">{o.hint}</span>}
+              </span>
+            </label>
+          );
+        })}
+      </div>
     </Field>
   );
 }
@@ -189,6 +217,7 @@ export default function Register() {
   const [values, setValues] = useState(readDraft);
   const [errors, setErrors] = useState({});
   const [docs, setDocs] = useState([]);
+  const [plan, setPlan] = useState([]); // sanctioned layout plan: one file, sent as layoutPlan (not in documents)
   const [agree, setAgree] = useState(false);
   const [agreeError, setAgreeError] = useState(null);
   const [submitError, setSubmitError] = useState(null);
@@ -211,13 +240,20 @@ export default function Register() {
     setErrors((e) => (e[name] ? { ...e, [name]: undefined } : e));
   };
 
+  /** { field: message } for one step (review has none). */
+  const stepErrors = (i) => {
+    const key = STEPS[i].key;
+    if (key === 'property') return propertyErrors(values);
+    if (key === 'docs') return plan.length ? {} : { layoutPlan: 'Upload the sanctioned layout plan' };
+    return RULES[key] ? runRules(values, RULES[key]) : {};
+  };
+  const focusField = (name) => (document.getElementById(`f-${name}`) || document.querySelector(`[name="${name}"]`))?.focus();
+
   const validateStep = (i) => {
-    const rules = RULES[STEPS[i].key];
-    if (!rules) return true;
-    const errs = runRules(values, rules);
+    const errs = stepErrors(i);
     setErrors(errs);
     const first = Object.keys(errs)[0];
-    if (first) document.getElementById(`f-${first}`)?.focus();
+    if (first) focusField(first);
     return !first;
   };
 
@@ -232,7 +268,7 @@ export default function Register() {
   const jump = (i) => {
     // Moving forward requires every step before the target to be valid.
     for (let k = 0; k < i; k += 1) {
-      const errs = RULES[STEPS[k].key] ? runRules(values, RULES[STEPS[k].key]) : {};
+      const errs = stepErrors(k);
       if (Object.keys(errs).length) {
         setStep(k);
         setErrors(errs);
@@ -253,18 +289,19 @@ export default function Register() {
       pincode: values.pincode.trim(),
       phone: normalizePhone(values.phone),
       email: values.email.trim().toLowerCase(),
-      totalUnits: values.totalUnits ? Number(values.totalUnits) : undefined,
+      ...(values.propertyType ? propertyPayload(values) : {}), // submit() only sends once every step is valid
       representative: { name: values.repName.trim(), designation: values.repDesignation.trim() || undefined, phone: normalizePhone(values.repPhone), email: values.repEmail.trim().toLowerCase() },
+      ...(plan[0] ? { layoutPlan: plan[0]._id } : {}),
       documents: docs.map((d) => d._id),
       ...(locationPayload(values.location) ? { location: locationPayload(values.location) } : {}),
       submit: true,
     }),
-    [values, docs],
+    [values, docs, plan],
   );
 
   const submit = async () => {
-    for (let k = 0; k < 3; k += 1) {
-      const errs = runRules(values, RULES[STEPS[k].key]);
+    for (let k = 0; k < STEPS.length - 1; k += 1) {
+      const errs = stepErrors(k);
       if (Object.keys(errs).length) {
         setStep(k);
         setErrors(errs);
@@ -303,6 +340,8 @@ export default function Register() {
   }
 
   const f = { values, errors, onChange };
+  const stepKey = STEPS[step].key;
+  const building = values.propertyType !== 'plot';
   return (
     <PublicLayout variant="wide" title="Register your society" subtitle="Tell us about your society. It takes about 5 minutes — the NIVASA team reviews every application before it goes live.">
       <div className="mx-auto max-w-3xl">
@@ -328,16 +367,43 @@ export default function Register() {
             }}
             className="px-5 py-6 sm:px-8"
           >
-            {step === 0 && (
+            {stepKey === 'society' && (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <TextField {...f} label="Society name" name="societyName" required className="sm:col-span-2" placeholder="e.g. Green Meadows Co-operative Housing Society" autoComplete="organization" />
-                <TextField {...f} label="Total units / flats" name="totalUnits" inputMode="numeric" placeholder="e.g. 120" hint="Approximate is fine" />
-                <div className="hidden sm:block" />
                 <TextField {...f} label="Society contact number" name="phone" required inputMode="tel" placeholder="Mobile or landline with STD code" hint="Mobile (starts with 6–9) or landline, e.g. 033 2234 5678" prefix="+91" maxLength={14} />
                 <TextField {...f} label="Society email" name="email" required type="email" placeholder="office@society.org" />
               </div>
             )}
-            {step === 1 && (
+            {stepKey === 'property' && (
+              <div className="space-y-5">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <ChoiceField {...f} label="Type of property" name="propertyType" required options={PROPERTY_TYPES} />
+                  <ChoiceField {...f} label="Society registration status" name="registrationStatus" required options={REGISTRATION_STATUSES} />
+                </div>
+                <div className={cx('grid grid-cols-1 gap-4', building ? 'sm:grid-cols-3' : 'sm:grid-cols-2')}>
+                  <TextField {...f} label={unitsLabel(values.propertyType)} name="totalUnits" required inputMode="numeric" maxLength={6} placeholder="e.g. 120" />
+                  {building && <TextField {...f} label="Total number of buildings" name="totalBuildings" required inputMode="numeric" maxLength={4} placeholder="e.g. 4" />}
+                  {building && <TextField {...f} label="Total number of floors" name="totalFloors" required inputMode="numeric" maxLength={3} placeholder="e.g. 12" hint="In the tallest building" />}
+                </div>
+                <div className="border-t border-gray-100 pt-4">
+                  <p className="mb-3 text-[11px] font-bold uppercase tracking-wider text-gray-500">Chief promoter</p>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <TextField {...f} label="Chief promoter name" name="promoterName" required maxLength={120} autoComplete="off" />
+                    <TextField {...f} label="Chief promoter mobile number" name="promoterPhone" required inputMode="tel" placeholder="10-digit mobile" prefix="+91" maxLength={14} />
+                  </div>
+                </div>
+                <div className="border-t border-gray-100 pt-4">
+                  <p className="mb-3 text-[11px] font-bold uppercase tracking-wider text-gray-500">
+                    Builder / developer <span className="font-normal normal-case tracking-normal text-azea-muted">(if any)</span>
+                  </p>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <TextField {...f} label="Builder / developer name" name="builderName" maxLength={160} autoComplete="off" />
+                    <TextField {...f} label="Builder / developer mobile number" name="builderPhone" inputMode="tel" placeholder="10-digit mobile" prefix="+91" maxLength={14} />
+                  </div>
+                </div>
+              </div>
+            )}
+            {stepKey === 'address' && (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2">
                   <TextField {...f} label="Street address" name="addressLine" required placeholder="Building / street / landmark" autoComplete="street-address" />
@@ -364,7 +430,7 @@ export default function Register() {
                 </div>
               </div>
             )}
-            {step === 2 && (
+            {stepKey === 'rep' && (
               <div className="space-y-4">
                 <Alert tone="purple">This person becomes the first society admin. After approval they activate the account with the access key and sign in with this email.</Alert>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -375,28 +441,56 @@ export default function Register() {
                 </div>
               </div>
             )}
-            {step === 3 && (
-              <div className="space-y-4">
-                <p className="text-xs leading-relaxed text-gray-600">Optional but recommended: upload your registration certificate, a society letterhead authorising the representative, or similar proof. This speeds up review.</p>
-                <FileUploader files={docs} onChange={setDocs} max={6} label="Upload documents" onUpload={(file) => api.upload('/public/society-registrations/documents', file, {}, { auth: false })} />
-                {docs.length === 0 && <p className="text-[11px] text-azea-muted">No documents yet — you can continue without them.</p>}
+            {stepKey === 'docs' && (
+              <div className="space-y-6">
+                <div>
+                  <p className="form-label">
+                    Sanctioned layout plan<span className="ml-0.5 text-azea-orange">*</span>
+                  </p>
+                  <p className="mb-2 text-[11px] leading-relaxed text-azea-muted">The approved / sanctioned layout plan of the {building ? 'buildings' : 'plots'} (PDF or a clear photo).</p>
+                  <FileUploader files={plan} onChange={(x) => (setPlan(x), setErrors((e) => (e.layoutPlan ? { ...e, layoutPlan: undefined } : e)))} max={1} name="layoutPlan" testId="layout-plan-input" label="Upload layout plan" hint="JPG, PNG, WEBP or PDF · max 8 MB · one file" onUpload={(file) => api.upload('/public/society-registrations/documents', file, {}, { auth: false })} />
+                  {errors.layoutPlan && (
+                    <p className="mt-1.5 flex items-center gap-1 text-[11px] font-medium text-rose-500" role="alert">
+                      <Icon name="fa-solid fa-circle-exclamation" className="text-[10px]" />
+                      {errors.layoutPlan}
+                    </p>
+                  )}
+                </div>
+                <div className="border-t border-gray-100 pt-5">
+                  <p className="form-label">Other documents</p>
+                  <p className="mb-2 text-xs leading-relaxed text-gray-600">Optional but recommended: upload your registration certificate, a society letterhead authorising the representative, or similar proof. This speeds up review.</p>
+                  <FileUploader files={docs} onChange={setDocs} max={6} label="Upload documents" onUpload={(file) => api.upload('/public/society-registrations/documents', file, {}, { auth: false })} />
+                  {docs.length === 0 && <p className="mt-2 text-[11px] text-azea-muted">No other documents yet — you can continue without them.</p>}
+                </div>
               </div>
             )}
-            {step === 4 && (
+            {stepKey === 'review' && (
               <div className="space-y-4">
                 <ReviewSection
                   title="Society"
-                  onEdit={() => setStep(0)}
+                  onEdit={() => setStep(STEP_INDEX.society)}
                   rows={[
                     ['Name', values.societyName],
-                    ['Units', values.totalUnits],
                     ['Phone', values.phone && `+91 ${normalizePhone(values.phone)}`],
                     ['Email', values.email],
                   ]}
                 />
                 <ReviewSection
+                  title="Property"
+                  onEdit={() => setStep(STEP_INDEX.property)}
+                  rows={[
+                    ['Type of property', propertyTypeLabel(values.propertyType)],
+                    ['Registration status', registrationStatusLabel(values.registrationStatus)],
+                    [unitsLabel(values.propertyType), values.totalUnits],
+                    ...(building ? [['Total buildings', values.totalBuildings], ['Total floors', values.totalFloors]] : []),
+                    ['Chief promoter', values.promoterName],
+                    ['Chief promoter mobile', values.promoterPhone && `+91 ${normalizePhone(values.promoterPhone)}`],
+                    ['Builder / developer', [values.builderName.trim(), values.builderPhone && `+91 ${normalizePhone(values.builderPhone)}`].filter(Boolean).join(' · ') || 'None'],
+                  ]}
+                />
+                <ReviewSection
                   title="Address"
-                  onEdit={() => setStep(1)}
+                  onEdit={() => setStep(STEP_INDEX.address)}
                   rows={[
                     ['Street', values.addressLine],
                     ['Area', values.area],
@@ -407,7 +501,7 @@ export default function Register() {
                 />
                 <ReviewSection
                   title="Representative"
-                  onEdit={() => setStep(2)}
+                  onEdit={() => setStep(STEP_INDEX.rep)}
                   rows={[
                     ['Name', values.repName],
                     ['Designation', values.repDesignation],
@@ -415,7 +509,7 @@ export default function Register() {
                     ['Email', values.repEmail],
                   ]}
                 />
-                <ReviewSection title="Documents" onEdit={() => setStep(3)} rows={[['Uploaded', docs.length ? docs.map((d) => `${d.originalName} (${formatBytes(d.size)})`).join(', ') : '']]} />
+                <ReviewSection title="Documents" onEdit={() => setStep(STEP_INDEX.docs)} rows={[['Sanctioned layout plan', plan[0] ? `${plan[0].originalName} (${formatBytes(plan[0].size)})` : ''], ['Other documents', docs.length ? docs.map((d) => `${d.originalName} (${formatBytes(d.size)})`).join(', ') : '']]} />
                 <div className="rounded-xl bg-azea-bg p-4">
                   <Checkbox checked={agree} onChange={(v) => (setAgree(v), setAgreeError(null))} name="agree" label="I confirm these details are accurate and that I am authorised to register this society." />
                   {agreeError && <p className="mt-1.5 text-[11px] font-medium text-rose-500">{agreeError}</p>}

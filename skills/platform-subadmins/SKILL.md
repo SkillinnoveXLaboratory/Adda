@@ -1,9 +1,13 @@
 ---
 name: platform-subadmins
-description: Use when touching Master Admin (Admin_Panel) pages, platform (/platform/*) routes, or sub-admin accounts. Defines the permission catalogue (view / manage per area), the server guards, how the panel hides pages and buttons, and the dry checker (`npm run subadmin-check`) that must pass. Any new platform route or Master Admin page/button must be mapped to a permission here.
+description: Use when touching Master Admin (Admin_Panel) pages, platform (/platform/*) routes, sub-admin ("Partner") accounts, or the Partner screens in the app (Adda_App /partner/*). Defines the permission catalogue (view / manage per area), the server guards, how the panel hides pages and buttons, and the dry checker (`npm run subadmin-check`) that must pass. Any new platform route or Master Admin page/button must be mapped to a permission here.
 ---
 
-# Master Admin sub-admins and permissions
+# Master Admin sub-admins ("Partners") and permissions
+
+> **Naming:** everywhere a person can read it (Master Admin, the app, emails, API messages) a sub-admin is called a
+> **Partner** ("Partners" page, "Partner payouts"). Code, routes, permission keys, error codes and DB fields keep
+> `sub_admin` / `subadmin` — never rename those. Don't confuse with **delivery partners** (skills/delivery-partners).
 
 The platform owner (`platformRole: 'super_admin'`) creates **sub-admins** (`platformRole: 'sub_admin'`) in Master Admin →
 **Sub-admins**: name, email, password, and ticked permissions. A sub-admin signs in at the same Master Admin login and
@@ -16,7 +20,8 @@ write APIs). **`manage` always includes `view`** (`normalizePlatformPermissions`
 | Area | view | manage |
 |---|---|---|
 | dashboard | totals + insights | — |
-| applications | list/detail | review, approve, reject |
+| applications | list/detail | review, approve, reject — **never one they added** (403 `OWN_APPLICATION`; owner can) |
+| onboarding | "Added by me" list + status | **Add society**: property type (building/plot), registered or not, flats/plots, buildings + floors (building only), chief promoter, builder (optional), address, map location, sanctioned layout plan, first admin — always sent to Applications for approval |
 | societies | list, detail (read only) | suspend/reactivate, payments, add admins, reset links, every write inside the workspace |
 | members | directory, profile (masked) | reveal, set password, sign out everywhere, change mobile, move membership |
 | accounts | all accounts | enable / disable |
@@ -59,11 +64,27 @@ write APIs). **`manage` always includes `view`** (`normalizePlatformPermissions`
   `/society/*` routes redirect to `/admin/societies` without it. With `societies.view` only, the societies list and
   detail are read-only (no suspend / payments / add admin / workspace buttons).
 - A 403 `PERMISSION_DENIED` from the API refreshes `/me` so a changed permission set takes effect without re-login.
-- Footer label shows "Sub-admin" for sub-admins, "Platform owner" for the owner.
+- Footer label shows "Partner" for sub-admins, "Platform owner" for the owner.
+
+## 3b. Partner app (Adda_App, `/partner/*`)
+- Sign-in: login screen → **Partner sign-in** → `POST /auth/partner/login` (email + password, then the email code like
+  every sign-in). Only `platformRole: sub_admin`; the owner gets 403 `NOT_PARTNER` and keeps using Master Admin. The
+  session is a **panel** session (`session.role = 'partner'` in the app), so the same `/platform/*` guards apply.
+- `useAuth()` → `isPartner`, `partnerPermissions`, `canView(area)`, `canManage(area)` (manage ⇒ view; false for
+  everyone else). The `(partner)` route group is the only group a partner session can open.
+- Home = tiles for the areas they can view (`lib/partner.js` `PARTNER_SECTIONS`, same order as `PLATFORM_NAV`) with
+  `/platform/overview` badge counts; plus **My earnings** and **My security** for every partner.
+- Every screen is wrapped in `PartnerScreen area="…"` (components/PartnerKit.jsx) → "No access" without view; write
+  buttons only with `canManage(area)`, else a "View only" note. Owner-only actions are never shown. Writes go through
+  `usePartnerAction`, which on 403 `PERMISSION_DENIED`/`OWNER_ONLY` refreshes `/me` so removed buttons disappear.
+- New Master Admin page or button for partners ⇒ add the app screen/button too (or note the gap in tasks.md).
+- Check: build dist-web against the local API, then `cd Adda_App && npm run partner-audit -- --widths=360,390` (full
+  partner opens every screen; view-only partner sees only its tiles, "No access" elsewhere, no write buttons).
+- Not in the app yet (use Master Admin on a computer): the society **workspace** (`/platform/societies/:sid/manage/*`).
 
 ## 4. Sub-admins page (owner)
 - List: name, email, status, permission count, last sign-in. Actions: Edit permissions, Set password, Disable/Enable.
-- Create/Edit form: name, email (create only), password (create only; ≥10 chars, letters + numbers; show/hide), and a
+- Create/Edit form: name, email (editable: a new sign-in email must be free — 409 `EMAIL_TAKEN` in place — and signs the partner out everywhere), password (create only; ≥10 chars, letters + numbers; show/hide), and a
   permission grid — one row per area with **View** and **Manage** checkboxes (Manage ticks View; unticking View
   unticks Manage; view-only areas show "—" for Manage). "Select all" / "Clear". At least one permission required.
 - Errors in place: email taken (409 `EMAIL_TAKEN`), weak password, no permission ticked.

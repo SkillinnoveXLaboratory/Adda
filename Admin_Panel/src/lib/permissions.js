@@ -27,7 +27,7 @@ export function normalizePermissions(list) {
 
 /** Can this user see the area's page? Owner → always. Areas marked `owner` (Sub-admins) → owner only. */
 export function canViewArea(user, area) {
-  if (area === 'subadmin') return isSubAdminUser(user); // the sub-admin's own wallet (My earnings) — not the owner
+  if (area === 'subadmin') return isSubAdminUser(user); // the partner's own wallet (My earnings) — not the owner
   if (isOwnerUser(user)) return true;
   if (!isSubAdminUser(user) || !area || area === 'owner') return false;
   if (area === 'self') return true; // pages every platform admin has (My security)

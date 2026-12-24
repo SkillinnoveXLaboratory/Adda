@@ -367,7 +367,7 @@ function SubAdminShareCard({ vendorId, share, pricing, canEdit, onSaved, classNa
   useEffect(() => setValue(String(share.sharePercent ?? 0)), [share.sharePercent]);
   const pct = parseRate(value);
   const dirty = pct !== null && pct !== share.sharePercent;
-  const [save, busy] = useAction(() => api.patch(`/platform/vendors/${vendorId}/subadmin-share`, { sharePercent: pct }), { toast, success: 'Sub-admin share saved — it applies to payments recorded from now on', onDone: onSaved });
+  const [save, busy] = useAction(() => api.patch(`/platform/vendors/${vendorId}/subadmin-share`, { sharePercent: pct }), { toast, success: 'Partner share saved — it applies to payments recorded from now on', onDone: onSaved });
   const submit = (e) => {
     e.preventDefault();
     if (pct === null) return setError(PRICING_RATE_ERROR);
@@ -381,10 +381,10 @@ function SubAdminShareCard({ vendorId, share, pricing, canEdit, onSaved, classNa
   const net = commission - discount;
   const cut = pct === null ? null : Math.round((net * Math.round(pct * 100)) / 10000);
   return (
-    <Card className={className} title="Sub-admin share" actions={!canEdit && <span className="text-[11px] text-brand-muted">Set by the platform owner</span>}>
+    <Card className={className} title="Partner share" actions={!canEdit && <span className="text-[11px] text-brand-muted">Set by the platform owner</span>}>
       <form onSubmit={submit} noValidate data-testid="subadmin-share">
         <p className="mb-4 text-xs text-gray-600">
-          Added by <b>{share.subAdmin?.name || 'a sub-admin'}</b> (Sub-admin). They earn this share of NIVASA’s net on every payment this vendor receives — paid by NIVASA out of its own commission, never from the vendor or the member.
+          Added by <b>{share.subAdmin?.name || 'a partner'}</b> (Partner). They earn this share of NIVASA’s net on every payment this vendor receives — paid by NIVASA out of its own commission, never from the vendor or the member.
         </p>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <Field label="Share of NIVASA net (%)" htmlFor="subadmin-share-input" error={error} hint="0 to 100, up to 2 decimals">
@@ -393,7 +393,7 @@ function SubAdminShareCard({ vendorId, share, pricing, canEdit, onSaved, classNa
           <div className="min-w-0 rounded-xl border border-gray-100 bg-gray-50/60 p-3 sm:col-span-2">
             <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Example: a ₹1,000 job</p>
             <p className="mt-1 text-xs leading-relaxed text-gray-700" data-testid="subadmin-share-example">
-              Commission {formatINR(commission)} − member discount {formatINR(discount)} = NIVASA net <b>{formatINR(net)}</b> → sub-admin gets <b>{cut === null ? '—' : formatINR(cut)}</b>, NIVASA keeps {cut === null ? '—' : formatINR(net - cut)}.
+              Commission {formatINR(commission)} − member discount {formatINR(discount)} = NIVASA net <b>{formatINR(net)}</b> → partner gets <b>{cut === null ? '—' : formatINR(cut)}</b>, NIVASA keeps {cut === null ? '—' : formatINR(net - cut)}.
             </p>
           </div>
         </div>
@@ -420,7 +420,7 @@ export default function VendorDetail() {
   const { canManage, canView, isOwner } = useAuth();
   const location = useLocation();
   const justCreated = location.state?.created ? location.state : null;
-  const manage = canManage('vendors'); // enter KYC, reject, reveal (sub-admins with vendors.manage too)
+  const manage = canManage('vendors'); // enter KYC, reject, reveal (partners with vendors.manage too)
   // Owner only (server: OWNER_ONLY): approve KYC (creates the Cashfree account), rates, Cashfree, sub-admin share.
   const q = useQuery(() => api.get(`/platform/vendors/${id}`), [id]);
   const [modal, setModal] = useState(null); // 'approve' | 'reject' | 'reveal' | 'kyc-details'

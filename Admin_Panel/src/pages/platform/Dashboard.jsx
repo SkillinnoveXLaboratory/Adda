@@ -15,7 +15,7 @@ function Welcome() {
     .filter((i) => i.to !== '/admin');
   return (
     <div data-testid="platform-dashboard">
-      <PageHeader title={`Welcome${user?.name ? `, ${user.name.split(' ')[0]}` : ''}`} subtitle="You are signed in as a sub-admin. You can open the pages the platform owner gave you." />
+      <PageHeader title={`Welcome${user?.name ? `, ${user.name.split(' ')[0]}` : ''}`} subtitle="You are signed in as a partner. You can open the pages the platform owner gave you." />
       <Card title="Your pages" className="max-w-3xl">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" data-testid="welcome-pages">
           {pages.map((i) => (
@@ -66,7 +66,7 @@ function Insights() {
           { label: 'Open complaints', count: o.counts.openComplaints, icon: 'fa-solid fa-screwdriver-wrench', tone: 'text-amber-500 bg-amber-50' },
           { label: 'Pending memberships', count: o.counts.pendingMembers, icon: 'fa-solid fa-user-clock', to: '/admin/members', tone: 'text-blue-500 bg-blue-50' },
           { label: 'Suspended societies', count: o.counts.suspended, icon: 'fa-solid fa-ban', to: '/admin/societies?status=suspended', tone: 'text-gray-500 bg-gray-100' },
-        ].filter((x) => x.count !== undefined); // a sub-admin gets only the counts of areas they can see
+        ].filter((x) => x.count !== undefined); // a partner gets only the counts of areas they can see
         const has = (k) => o.counts[k] !== undefined;
         return (
           <div data-testid="platform-dashboard">

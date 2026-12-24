@@ -93,7 +93,7 @@ export default function Login() {
   return (
     <Shell>
       <h1 className="text-xl font-bold text-gray-800">Master Admin sign in</h1>
-      <p className="mt-1 text-xs text-brand-muted">Platform owner and sub-admin access.</p>
+      <p className="mt-1 text-xs text-brand-muted">Platform owner and partner access.</p>
       <div className="mt-5">
         {reason && !error && (
           <Alert tone={reason[0]} className="mb-4">

@@ -250,7 +250,7 @@ export function serverErrors(err) {
 }
 
 /** "Priya Sen (Sub-admin)" / "Owner" label for addedBy / kycEnteredBy `{ _id, name, role }`. */
-export const adminRoleLabel = (role) => (role === 'super_admin' ? 'Owner' : role === 'sub_admin' ? 'Sub-admin' : 'Admin');
+export const adminRoleLabel = (role) => (role === 'super_admin' ? 'Owner' : role === 'sub_admin' ? 'Partner' : 'Admin');
 export const adminLabel = (a) => (a ? `${a.name || 'Unnamed'} (${adminRoleLabel(a.role)})` : null);
 
 // ---------- Sub-admin activity ----------

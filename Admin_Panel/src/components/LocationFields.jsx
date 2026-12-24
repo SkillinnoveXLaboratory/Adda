@@ -10,7 +10,7 @@ import { Field, Input } from './Form.jsx';
  * (GET /public/geocode — never OpenStreetMap directly), "Use my current location", and lat / lng / place inputs.
  * value = { lat, lng, label } as strings; onChange(patch).
  */
-export function LocationFields({ value, onChange, errors = {} }) {
+export function LocationFields({ value, onChange, errors = {}, searchHint = 'Type at least 3 characters, then pick a result. Only use your location if you are at the shop.', emptyHint = 'Optional. With a location, this vendor’s services show up in members’ “near me” search.' }) {
   const ids = { q: useId(), lat: useId(), lng: useId(), label: useId() };
   const [query, setQuery] = useState('');
   const q = useDebounced(query.trim(), 450);
@@ -52,7 +52,7 @@ export function LocationFields({ value, onChange, errors = {} }) {
 
   return (
     <div className="space-y-4" data-testid="location-fields">
-      <Field label="Search address" htmlFor={ids.q} hint="Type at least 3 characters, then pick a result. Only use your location if you are at the shop.">
+      <Field label="Search address" htmlFor={ids.q} hint={searchHint}>
         <div className="flex flex-col gap-2 sm:flex-row">
           <div className="relative min-w-0 flex-1">
             <Input id={ids.q} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. Salt Lake Sector V, Kolkata" maxLength={120} autoComplete="off" data-testid="location-search" />
@@ -98,7 +98,7 @@ export function LocationFields({ value, onChange, errors = {} }) {
             <Icon name="fa-solid fa-map-location-dot" /> Check this point on OpenStreetMap
           </a>
         ) : (
-          <span className="text-brand-muted">Optional. With a location, this vendor’s services show up in members’ “near me” search.</span>
+          <span className="text-brand-muted">{emptyHint}</span>
         )}
         {(value.lat || value.lng || value.label) && (
           <button type="button" className="text-gray-400 hover:text-rose-500" onClick={() => onChange({ lat: '', lng: '', label: '' })}>

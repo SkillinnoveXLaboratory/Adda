@@ -38,7 +38,7 @@ function Section({ step, title, subtitle, children, actions }) {
  */
 export default function VendorNew() {
   const navigate = useNavigate();
-  const { isOwner } = useAuth(); // sub-admins add vendors; rates and KYC approval stay with the owner
+  const { isOwner } = useAuth(); // partners add vendors; rates and KYC approval stay with the owner
   const toast = useToast();
   const ids = { name: useId(), phone: useId(), email: useId(), shop: useId(), c: useId(), d: useId() };
   const [v, setV] = useState(emptyVendor);

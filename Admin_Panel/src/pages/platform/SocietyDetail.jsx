@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useAuth } from '../../lib/auth.jsx';
-import { api } from '../../lib/api.js';
+import { api, mediaHref } from '../../lib/api.js';
+import { hasPropertyDetails, propertyRows } from '../../lib/propertyDetails.js';
 import { useAction, useQuery } from '../../lib/hooks.js';
-import { formatDate, formatINR, formatNumber, formatPhone, formatRelative } from '../../lib/format.js';
+import { formatBytes, formatDate, formatINR, formatNumber, formatPhone, formatRelative } from '../../lib/format.js';
 import { emailRule, maxLen, minLen, normalizePhone, phoneRule, req, runRules } from '../../lib/validation.js';
 import { ROLE_DESCRIPTIONS, ROLE_LABELS } from '../../lib/roles.js';
 import { Alert, Avatar, Badge, Button, Card, EmptyState, Icon, KeyValue, PageHeader, PageSkeleton, QueryState } from '../../components/ui.jsx';
@@ -253,7 +254,8 @@ export default function SocietyDetail() {
                   <JoiningBonusConfig society={s} onSaved={q.reload} readOnly={!manage} />
                 </Card>
               </div>
-              <Card className="col-span-12 self-start xl:col-span-4" title="Profile">
+              <div className="col-span-12 space-y-6 self-start xl:col-span-4">
+              <Card title="Profile">
                 <div className="mb-4 flex items-center gap-3" data-testid="society-logo">
                   <ShopLogo url={s.logo?.url} alt={`${s.name} logo`} size="lg" icon="fa-regular fa-building" fit="contain" testId="society-logo-img" />
                   <div className="min-w-0">
@@ -275,6 +277,32 @@ export default function SocietyDetail() {
                   ]}
                 />
               </Card>
+              <Card title="Property">
+                <div data-testid="society-property">
+                  {hasPropertyDetails(s) ? (
+                    <KeyValue cols={1} items={propertyRows(s, formatPhone).map(([k, val]) => [k, val || '—'])} />
+                  ) : (
+                    <>
+                      <KeyValue cols={1} items={[['Total flats / plots', s.totalUnits ? formatNumber(s.totalUnits) : '—']]} />
+                      <p className="mt-3 text-[11px] text-brand-muted">Property details weren’t collected when this society registered.</p>
+                    </>
+                  )}
+                  <div className="mt-4">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Sanctioned layout plan</p>
+                    {s.layoutPlan?.url ? (
+                      <a href={mediaHref(s.layoutPlan.url)} target="_blank" rel="noopener noreferrer" className="mt-1.5 flex items-center gap-3 rounded-xl border border-gray-100 px-3 py-2.5 hover:border-brand/40 hover:bg-brand-light/30" data-testid="society-layout-plan">
+                        <Icon name={s.layoutPlan.mimeType === 'application/pdf' ? 'fa-regular fa-file-pdf text-rose-400' : 'fa-regular fa-file-image text-brand'} />
+                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-gray-700">{s.layoutPlan.originalName || 'Layout plan'}</span>
+                        <span className="text-[11px] text-gray-400">{formatBytes(s.layoutPlan.size)}</span>
+                        <Icon name="fa-solid fa-arrow-up-right-from-square" className="text-[10px] text-gray-400" />
+                      </a>
+                    ) : (
+                      <p className="mt-0.5 text-xs text-gray-400">Not uploaded</p>
+                    )}
+                  </div>
+                </div>
+              </Card>
+              </div>
             </div>
             <ReasonDialog open={modal?.type === 'suspend'} onClose={() => setModal(null)} onSubmit={(r) => suspend(r)} busy={suspending} title={`Suspend ${s.name}`} confirmLabel="Suspend society" message="Staff keep read-only access; all changes and resident features are blocked until you reactivate it." />
             <ConfirmDialog open={modal?.type === 'reactivate'} onClose={() => setModal(null)} onConfirm={() => reactivate()} busy={reactivating} tone="primary" title={`Reactivate ${s.name}`} confirmLabel="Reactivate" message="Staff and residents regain full access." />

@@ -71,7 +71,7 @@ export function DetailHeader({ title, right, onBack, fallback }) {
       <StatusBar style="light" />
       <View style={styles.detailHeadRow}>
         <IconButton icon="arrow-back" label="Go back" color={colors.white} onPress={onBack || back} />
-        <T weight="bold" size={16} color={colors.white} numberOfLines={1} style={{ flex: 1, marginLeft: 2, marginRight: 6 }} accessibilityRole="header">
+        <T weight="bold" size={16} color={colors.white} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ flex: 1, marginLeft: 2, marginRight: 6 }} accessibilityRole="header">
           {title}
         </T>
         <View style={{ minWidth: 44, alignItems: 'flex-end', justifyContent: 'center' }}>{right || null}</View>
@@ -105,7 +105,7 @@ export function Hero({ title, subtitle, unread = 0, onBell, onBack, right, child
       <View style={styles.heroTop}>
         {onBack ? <IconButton icon="arrow-back" label="Go back" color={colors.white} onPress={onBack} style={{ marginLeft: -10, marginRight: 2 }} /> : null}
         <View style={{ flex: 1, paddingRight: 12 }}>
-          <T weight="bold" size={16} color={colors.white} numberOfLines={1} accessibilityRole="header">
+          <T weight="bold" size={16} color={colors.white} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} accessibilityRole="header">
             {title}
           </T>
           {subtitle ? (
@@ -151,7 +151,7 @@ export function Button({ title, onPress, variant = 'primary', icon, loading, dis
       ) : (
         <>
           {icon ? <Ionicons name={icon} size={small ? 16 : 18} color={v.fg} /> : null}
-          <T weight="bold" size={small ? 12.5 : 14} color={v.fg} numberOfLines={1}>
+          <T weight="bold" size={small ? 12.5 : 14} color={v.fg} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ flexShrink: 1 }}>
             {title}
           </T>
         </>

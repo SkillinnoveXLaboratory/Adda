@@ -142,7 +142,7 @@ describe('serverErrors', () => {
 
 describe('labels', () => {
   it('admin and activity labels / links', () => {
-    expect(adminLabel({ name: 'Asha', role: 'sub_admin' })).toBe('Asha (Sub-admin)');
+    expect(adminLabel({ name: 'Asha', role: 'sub_admin' })).toBe('Asha (Partner)');
     expect(adminLabel({ name: 'Owner One', role: 'super_admin' })).toBe('Owner One (Owner)');
     expect(adminLabel(null)).toBeNull();
     expect(activityLabel('platform.vendor_created')).toBe('Added a vendor');
