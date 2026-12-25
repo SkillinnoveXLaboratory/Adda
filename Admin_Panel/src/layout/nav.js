@@ -51,6 +51,7 @@ export const PLATFORM_NAV = [
     items: [
       { to: '/admin/applications', area: 'applications', label: 'Applications', icon: 'fa-regular fa-file-lines', badge: 'pendingRegistrations' },
       { to: '/admin/add-society', area: 'onboarding', label: 'Add society', icon: 'fa-solid fa-city' },
+      { to: '/admin/partner-visits', area: 'visits', label: 'Partner visits', icon: 'fa-solid fa-person-walking' },
       { to: '/admin/societies', area: 'societies', label: 'All societies', icon: 'fa-regular fa-building' },
     ],
   },

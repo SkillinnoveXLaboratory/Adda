@@ -243,7 +243,7 @@ export function Field({ label, error, hint, value, onChangeText, multiline, pref
 }
 
 export function Badge({ status, label, tone, style }) {
-  const t = badgeTone[tone || toneFor(status)];
+  const t = badgeTone[tone || toneFor(status)] || badgeTone.neutral; // unknown tone → neutral, never a crash
   return (
     <View style={[styles.badge, { backgroundColor: t.bg }, style]}>
       <T weight="extrabold" size={10.5} color={t.fg} style={{ lineHeight: 15 }} numberOfLines={1}>

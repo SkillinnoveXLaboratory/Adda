@@ -21,6 +21,7 @@ write APIs). **`manage` always includes `view`** (`normalizePlatformPermissions`
 |---|---|---|
 | dashboard | totals + insights | — |
 | applications | list/detail | review, approve, reject — **never one they added** (403 `OWN_APPLICATION`; owner can) |
+| visits | every partner's society visits (outcome, note, GPS spot, distance) | assign visits (society, address, planned spot, due date), edit / cancel ones still to do — see `skills/partner-visits` |
 | onboarding | "Added by me" list + status | **Add society**: property type (building/plot), registered or not, flats/plots, buildings + floors (building only), chief promoter, builder (optional), address, map location, sanctioned layout plan, first admin — always sent to Applications for approval |
 | societies | list, detail (read only) | suspend/reactivate, payments, add admins, reset links, every write inside the workspace |
 | members | directory, profile (masked) | reveal, set password, sign out everywhere, change mobile, move membership |
@@ -48,7 +49,7 @@ write APIs). **`manage` always includes `view`** (`normalizePlatformPermissions`
   disabling also revokes sessions.
 - Sub-admins can't be society staff, can't sign in to SocialPanel, and can't be changed from Accounts / Members
   (only on the Sub-admins page). The owner account is never editable from the panel.
-- **Owner-only vendor money controls** (never grantable, `requireOwner` / `OWNER_ONLY`): vendor pricing, KYC approval, Cashfree payout create/refresh/details, sub-admin share, Sub-admin payouts. Sub-admin-only: `/my-earnings*` (`requireSubAdmin`, nav area `subadmin`). See `skills/subadmin-earnings`.
+- **Owner-only vendor money controls** (never grantable, `requireOwner` / `OWNER_ONLY`): vendor pricing, KYC approval, Cashfree payout create/refresh/details, sub-admin share, Sub-admin payouts. Sub-admin-only: `/my-earnings*` (`requireSubAdmin`, nav area `subadmin`). See `skills/subadmin-earnings`. Partner-only: `/my-visits*` (`requirePartner`, every partner, no permission) — `skills/partner-visits`.
 - Denied → `403 PERMISSION_DENIED` ("You don't have permission for this. Ask the platform owner."); owner-only →
   `403 OWNER_ONLY`. Every sub-admin change is audited (`platform.subadmin_*`); actions taken by a sub-admin carry
   `actorRole: 'sub_admin'` in the audit log.
@@ -72,7 +73,8 @@ write APIs). **`manage` always includes `view`** (`normalizePlatformPermissions`
   session is a **panel** session (`session.role = 'partner'` in the app), so the same `/platform/*` guards apply.
 - `useAuth()` → `isPartner`, `partnerPermissions`, `canView(area)`, `canManage(area)` (manage ⇒ view; false for
   everyone else). The `(partner)` route group is the only group a partner session can open.
-- Home = tiles for the areas they can view (`lib/partner.js` `PARTNER_SECTIONS`, same order as `PLATFORM_NAV`) with
+- Bottom tab bar: Home · Visits (My visits, every partner) · Dashboard (only with dashboard.view) · Earnings · Account (access list, My security, Log out); area
+  screens open on top. Home = tiles for the areas they can view (`lib/partner.js` `PARTNER_SECTIONS`, same order as `PLATFORM_NAV`) with
   `/platform/overview` badge counts; plus **My earnings** and **My security** for every partner.
 - Every screen is wrapped in `PartnerScreen area="…"` (components/PartnerKit.jsx) → "No access" without view; write
   buttons only with `canManage(area)`, else a "View only" note. Owner-only actions are never shown. Writes go through
@@ -106,3 +108,6 @@ staff and can't be changed from Accounts; audit entries written. It also **parse
 Also run: `npm run lint && npm test && npm run build && npm run api-check` (Admin_Panel), SocialPanel lint/build,
 `cd Backend && npm run check-secrets`, and look at screenshots of the Sub-admins page and a sub-admin's sidebar at
 1440 px and 390 px.
+
+## Society payout KYC (skills/society-payouts)
+`societies.manage` lets a Partner upload and save a society's payout KYC (`/platform/societies/uploads`, `PUT /platform/societies/:id/payout-kyc`). Creating / refreshing the society's Cashfree account (`POST /platform/societies/:id/payout`) is **owner only** (`requireOwner`), like vendor KYC approval.

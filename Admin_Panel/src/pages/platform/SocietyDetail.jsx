@@ -16,6 +16,7 @@ import { useToast } from '../../components/Toast.jsx';
 import { SetupLinkModal } from '../../components/SetupLinkModal.jsx';
 import { LocationInfo } from '../../components/LocationInfo.jsx';
 import { ShopLogo } from '../../components/ShopLogo.jsx';
+import { SocietyPayoutCard } from '../../components/SocietyPayoutCard.jsx';
 
 const SETTLEMENT_HELP = {
   cashfree_split: 'Residents pay through Cashfree and each payment is split straight to the society’s bank account (the society’s Cashfree Easy Split vendor). NIVASA keeps nothing.',
@@ -247,6 +248,7 @@ export default function SocietyDetail() {
                 <Card title="Staff" padded={false}>
                   <DataTable columns={staffCols} rows={s.staff} empty={<EmptyState compact icon="fa-solid fa-user-shield" title="No staff" action={manage ? <Button size="xs" onClick={() => setModal({ type: 'admin' })}>Add admin</Button> : undefined} />} />
                 </Card>
+                <SocietyPayoutCard societyId={s._id} canManage={manage && s.status === 'active'} onChanged={q.reload} />
                 <Card title="Online payments">
                   <PaymentsConfig society={s} onSaved={q.reload} readOnly={!manage} />
                 </Card>

@@ -1,21 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Image, ScrollView, StyleSheet, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { useEventListener } from 'expo';
+import { useVideoPlayer, VideoView } from 'expo-video';
 import { useApi } from '../hooks/useApi';
 import { colors, shadow } from '../theme';
 
 const FALLBACK = require('../../assets/images/banner.jpg');
 const ROTATE_MS = 5000;
+const VIDEO_MAX_MS = 60000; // safety net: move on even if a video never reports its end
 const DEFAULT_RATIO = 2.5; // 5:2, the recommended 1000 × 400 banner
 
 /**
- * Dashboard banner (skills/app-banners): images from Master Admin → App banners for this account's screen
- * (GET /banners — members get member banners, vendors vendor banners). Swipeable, auto-advances every 5 s, dots.
- * No text or button on top. With no banners (or offline) it shows the plain building photo.
- * Size comes from Master Admin → Banners → Display: shape (width : height) and full width (edge to edge, no corners).
+ * Dashboard banner (skills/app-banners): images and videos from Master Admin → App banners for this account's screen
+ * (GET /banners?media=video — members get member banners, vendors vendor banners). Swipeable, dots, no text on top.
+ * Images stay 5 s; a video plays muted inside the same frame and the next banner comes when it ends (a single video
+ * loops). Videos pause when this screen is not showing. No banners (or offline) → the plain building photo.
+ * Size comes from Master Admin → Banners → Display: shape or custom width : height, and full width (edge to edge).
  * `bleed` = the screen's side padding, removed when full width is on.
  */
 export function BannerCarousel({ testID, bleed = 16 }) {
-  const banners = useApi('/banners');
+  const banners = useApi('/banners', { query: { media: 'video' } });
   const items = banners.data?.items || [];
   const display = banners.data?.display;
   const ratio = display?.aspectRatio > 0 ? display.aspectRatio : DEFAULT_RATIO;
@@ -24,32 +29,46 @@ export function BannerCarousel({ testID, bleed = 16 }) {
   const height = width ? Math.round(width / ratio) : undefined;
   const frame = [styles.wrap, { aspectRatio: ratio }, full && { marginHorizontal: -bleed, borderRadius: 0 }];
   const [index, setIndex] = useState(0);
+  const [focused, setFocused] = useState(true);
   const ref = useRef(null);
   const touching = useRef(false);
 
-  useEffect(() => {
-    if (items.length < 2 || !width) return undefined;
-    const t = setInterval(() => {
-      if (touching.current) return;
-      setIndex((i) => {
-        const next = (i + 1) % items.length;
-        ref.current?.scrollTo({ x: next * width, animated: true });
-        return next;
-      });
-    }, ROTATE_MS);
-    return () => clearInterval(t);
+  useFocusEffect(
+    useCallback(() => {
+      setFocused(true);
+      return () => setFocused(false);
+    }, []),
+  );
+
+  const advance = useCallback(() => {
+    if (touching.current || items.length < 2 || !width) return;
+    setIndex((i) => {
+      const next = (i + 1) % items.length;
+      ref.current?.scrollTo({ x: next * width, animated: true });
+      return next;
+    });
   }, [items.length, width]);
 
+  // Images: next after 5 s. Videos: next when the video ends (or after the safety net).
+  const current = items[index];
+  useEffect(() => {
+    if (items.length < 2 || !width || !focused) return undefined;
+    const t = setTimeout(advance, current?.mediaType === 'video' ? VIDEO_MAX_MS : ROTATE_MS);
+    return () => clearTimeout(t);
+  }, [advance, current?._id, current?.mediaType, items.length, width, focused, index]);
+
+  // Measure in both states: the frame element is reused when banners arrive, so its size never "changes" again.
+  const measure = (e) => setWidth(Math.round(e.nativeEvent.layout.width));
   if (!items.length) {
     return (
-      <View style={frame} testID={testID} accessibilityRole="image" accessibilityLabel="NIVASA">
+      <View style={frame} onLayout={measure} testID={testID} accessibilityRole="image" accessibilityLabel="NIVASA">
         <Image source={FALLBACK} style={styles.img} resizeMode="cover" accessibilityIgnoresInvertColors />
       </View>
     );
   }
 
   return (
-    <View style={frame} onLayout={(e) => setWidth(Math.round(e.nativeEvent.layout.width))} testID={testID}>
+    <View style={frame} onLayout={measure} testID={testID}>
       {width && height ? (
         <ScrollView
           ref={ref}
@@ -64,9 +83,13 @@ export function BannerCarousel({ testID, bleed = 16 }) {
           accessibilityRole="adjustable"
           accessibilityLabel={`Banner ${index + 1} of ${items.length}`}
         >
-          {items.map((b) => (
-            <Image key={b._id} source={{ uri: b.imageUrl }} style={{ width, height }} resizeMode="cover" accessibilityLabel={b.title || 'Banner'} accessibilityIgnoresInvertColors />
-          ))}
+          {items.map((b, i) =>
+            b.mediaType === 'video' && b.videoUrl ? (
+              <BannerVideo key={b._id} uri={b.videoUrl} width={width} height={height} active={focused && i === index} loop={items.length < 2} onEnd={advance} label={b.title} />
+            ) : (
+              <Image key={b._id} source={{ uri: b.imageUrl }} style={{ width, height }} resizeMode="cover" accessibilityLabel={b.title || 'Banner'} accessibilityIgnoresInvertColors />
+            ),
+          )}
         </ScrollView>
       ) : null}
       {items.length > 1 ? (
@@ -76,6 +99,26 @@ export function BannerCarousel({ testID, bleed = 16 }) {
           ))}
         </View>
       ) : null}
+    </View>
+  );
+}
+
+/** One video banner: muted, no controls, fills the frame; plays only while it is the banner on screen. */
+function BannerVideo({ uri, width, height, active, loop, onEnd, label }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.muted = true;
+  });
+  useEffect(() => {
+    if (active) player.replay();
+    else player.pause();
+  }, [player, active]);
+  useEventListener(player, 'playToEnd', () => {
+    if (loop) player.replay();
+    else onEnd();
+  });
+  return (
+    <View style={{ width, height }} accessibilityRole="image" accessibilityLabel={label || 'Banner video'} testID="banner-video">
+      <VideoView player={player} style={{ width, height }} contentFit="cover" nativeControls={false} allowsFullscreen={false} allowsPictureInPicture={false} />
     </View>
   );
 }

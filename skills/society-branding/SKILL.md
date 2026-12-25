@@ -14,5 +14,9 @@ description: Use when changing how a society is shown in SocialPanel (header/sid
 - The logo URL comes from the server: `GET /society/profile` → `logo:{_id,url}|null`; `/me` and `/auth/admin/login`
   `staffRoles[].society` include `logoUrl`; `GET /society/overview` → `society.logoUrl`. Master Admin society pages may
   show it too. Gate sign-in returns it for the app's gate header.
+- **App member home header** (`components/BrandHeader.jsx`, `society` prop): a member sees **their own society's**
+  logo and name instead of the NIVASA mark (active membership from `/me` `memberships[].society.logoUrl`, then
+  `GET /resident/home` `society.logoUrl`). No logo / broken image → gold tile with the society's initials; long names
+  wrap to 2 lines. Vendors, delivery partners, partners and signed-out screens keep NIVASA branding.
 - Checks: SocialPanel api-check covers logo upload → profile → staffRoles logoUrl → remove; e2e screenshot of the
   sidebar with a logo and with initials.

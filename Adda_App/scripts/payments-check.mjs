@@ -390,6 +390,61 @@ try {
   const mine2 = (await call('GET', '/resident/bookings?limit=20', { token: R })).body?.items?.find((x) => x._id === fb.body._id);
   check('staff cancel → full refund ₹500 from the society account', sc.status === 200 && frf?.refund_amount === 500 && frf.refund_splits?.[0]?.vendor_id === `soc_${RUN}` && mine2?.payment?.status === 'refunded', { frf, p: mine2?.payment });
 
+  // ---------------------------------------------------------------- society payout KYC → own Cashfree vendor (skills/society-payouts)
+  const socUp = async (token) => {
+    const form = new FormData();
+    form.append('purpose', 'society_kyc');
+    form.append('file', new Blob([PNG], { type: 'image/png' }), 'soc.png');
+    const r = await fetch(`${API}/platform/societies/uploads`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  const pEmail = `soc.partner.${RUN}@nivasa.local`;
+  await call('POST', '/platform/subadmins', { token: T, body: { name: 'Soc Partner', email: pEmail, password: 'PartnerCheck12345', permissions: ['societies.manage'] } });
+  const PT = (await call('POST', '/auth/admin/login', { body: { email: pEmail, password: 'PartnerCheck12345' } })).body?.accessToken;
+  const vEmail = `soc.viewer.${RUN}@nivasa.local`;
+  await call('POST', '/platform/subadmins', { token: T, body: { name: 'Soc Viewer', email: vEmail, password: 'PartnerCheck12345', permissions: ['societies.view'] } });
+  const VT = (await call('POST', '/auth/admin/login', { body: { email: vEmail, password: 'PartnerCheck12345' } })).body?.accessToken;
+  check('partners signed in', !!PT && !!VT);
+  check('member cannot upload society KYC files → 403', (await socUp(R)).status === 403);
+  check('view-only partner cannot upload society KYC files → 403', (await socUp(VT)).status === 403);
+  const sd = [await socUp(PT), await socUp(PT), await socUp(PT)].map((x) => x.body?._id);
+  check('partner (societies.manage) uploads PAN / Aadhaar photos', sd.every(Boolean), sd);
+  const k0 = await call('GET', `/platform/societies/${societyId}/payout-kyc`, { token: VT });
+  check('view-only partner sees payout KYC: not submitted, 0% commission', k0.status === 200 && k0.body.kyc.status === 'not_submitted' && k0.body.payout.status === 'not_created' && k0.body.commissionPercent === 0 && k0.body.canSync === false, k0.body);
+  const SPAN = `AACTS${String(STAMP).slice(-4)}R`;
+  const SACC = `5002${String(STAMP).slice(-8)}`;
+  const kycBody = { legalName: `Pay Society ${RUN} CHS`, accountType: 'business', lineOfBusiness: 'Real Estate, Housing, Rentals', address: '1 Main Road', city: 'Nagpur', contactName: 'Meera Rao', contactEmail: `office.${RUN}@example.com`, contactPhone: '9822012345', pan: SPAN, aadhaar: withVerhoeff(`5${String(STAMP).slice(-10)}`), bankAccountHolder: `Pay Society ${RUN} CHS`, bankAccountNumber: SACC, bankIfsc: 'HDFC0001234', bankName: 'HDFC Bank', panPhoto: sd[0], aadhaarFront: sd[1], aadhaarBack: sd[2] };
+  check('view-only partner cannot save payout KYC → 403', (await call('PUT', `/platform/societies/${societyId}/payout-kyc`, { token: VT, body: kycBody })).status === 403);
+  const missingDocs = await call('PUT', `/platform/societies/${societyId}/payout-kyc`, { token: PT, body: { ...kycBody, panPhoto: undefined } });
+  check('PAN card photo required → 400', missingDocs.status === 400 && /PAN card/.test(missingDocs.body?.error?.message || ''), missingDocs.body);
+  check('bad PAN → 400', (await call('PUT', `/platform/societies/${societyId}/payout-kyc`, { token: PT, body: { ...kycBody, pan: 'ABC' } })).status === 400);
+  check("someone else's file can't be attached → 400", (await call('PUT', `/platform/societies/${societyId}/payout-kyc`, { token: T, body: kycBody })).status === 400);
+  const ks = await call('PUT', `/platform/societies/${societyId}/payout-kyc`, { token: PT, body: kycBody });
+  const ksRaw = JSON.stringify(ks.body || {});
+  check('partner saves the society payout KYC → submitted, masked', ks.status === 200 && ks.body.kyc.status === 'submitted' && ks.body.kyc.pan === `••••••${SPAN.slice(-4)}` && ks.body.kyc.bankAccount?.endsWith(SACC.slice(-4)) && ks.body.kyc.documents.panPhoto?.url, ks.body);
+  check('…full PAN / Aadhaar / account never returned', !ksRaw.includes(SPAN) && !ksRaw.includes(SACC) && !ksRaw.includes(kycBody.aadhaar), ksRaw.slice(0, 200));
+  const keep = await call('PUT', `/platform/societies/${societyId}/payout-kyc`, { token: PT, body: { ...kycBody, pan: undefined, aadhaar: undefined, bankAccountNumber: undefined, bankName: 'HDFC Bank Ltd' } });
+  check('edit without re-typing secrets keeps the saved PAN / account', keep.status === 200 && keep.body.kyc.pan === ks.body.kyc.pan && keep.body.kyc.bankName === 'HDFC Bank Ltd', keep.body);
+  const sp = await call('GET', `/platform/societies/${societyId}`, { token: T });
+  check('society detail carries only the payout status (no KYC fields)', sp.body?.payoutKyc?.status === 'submitted' && sp.body.payoutKyc.bankIfsc === undefined && sp.body.payout?.status === 'not_created', sp.body?.payoutKyc);
+  check('partner cannot create the Cashfree account (owner only) → 403', (await call('POST', `/platform/societies/${societyId}/payout`, { token: PT })).status === 403);
+  gw.vendorStatus = 'IN_BANK_VALIDATION';
+  const sy = await call('POST', `/platform/societies/${societyId}/payout`, { token: T });
+  const sv = gw.vendors.get(`ns${societyId}`);
+  check('owner creates the society Cashfree vendor ns<id> → pending', sy.status === 200 && sy.body.payout.status === 'pending' && sy.body.payout.cfVendorId === `ns${societyId}`, sy.body?.payout);
+  check('…sent business KYC + bank to Cashfree, PAN card uploaded', sv?.kyc_details?.account_type === 'BUSINESS' && sv.kyc_details.pan === SPAN && sv.kyc_details.business_type === 'Real Estate, Housing, Rentals' && sv.bank?.account_number === SACC && sv.bank.ifsc === 'HDFC0001234' && gw.docs.some((d) => d.vendorId === `ns${societyId}` && d.docType === 'PAN'), { kyc: sv?.kyc_details, docs: gw.docs.map((d) => d.vendorId) });
+  check('…still collecting to the old route while pending', sy.body.payments.linkedAccountId === `soc_${RUN}`);
+  sv.status = 'ACTIVE';
+  const sa = await call('POST', `/platform/societies/${societyId}/payout`, { token: T });
+  check('Cashfree ACTIVE → society online collection uses its own vendor', sa.body?.payout?.status === 'active' && sa.body.payments.onlineEnabled === true && sa.body.payments.settlementMode === 'cashfree_split' && sa.body.payments.linkedAccountId === `ns${societyId}` && sa.body.kyc.status === 'approved', sa.body?.payments);
+  const fday2 = new Date(Date.now() + 330 * 60000 + 3 * 86400000).toISOString().slice(0, 10);
+  const fb2 = await call('POST', '/resident/bookings', { token: R, body: { facilityId: fac.body._id, date: fday2, startTime: '11:00' } });
+  const fp2 = await call('POST', `/resident/bookings/${fb2.body?._id}/pay`, { token: R });
+  const fgo2 = gw.orders.get(fp2.body?.orderId);
+  check('member pays → 100% (₹500) split straight to the society vendor, no commission', fp2.status === 201 && fgo2?.order_amount === 500 && fgo2.order_splits?.length === 1 && fgo2.order_splits[0].vendor_id === `ns${societyId}` && fgo2.order_splits[0].amount === 500, { s: fp2.status, sp: fgo2?.order_splits });
+  const aud = await call('GET', `/platform/audit-logs?limit=50`, { token: T });
+  check('payout KYC + sync are audited', ['society.payout_kyc_saved', 'society.payout_sync'].every((a) => JSON.stringify(aud.body || {}).includes(a)), aud.status);
+
   // pending refund → webhook completes it
   gw.refundStatus = 'PENDING';
   const o4 = await call('POST', `/products/${prod.body._id}/orders`, { token: M, body: { ...orderBody, quantity: 1 } });

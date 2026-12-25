@@ -258,11 +258,11 @@ const touchSession = () => api('/me').catch(() => null);
  * Android as a dropped connection, never as 401), and retries once after a dropped connection.
  * Returns { _id, url, mimeType, size, purpose, sig } — `sig` (name + size) catches the same file picked twice.
  */
-export async function uploadVendorFile(asset, purpose) {
+export async function uploadVendorFile(asset, purpose, endpoint = '/platform/vendors/uploads') {
   const size = asset.fileSize ?? asset.size;
   if (size && size > UPLOAD_MAX_MB * 1024 * 1024) throw new ApiError(400, 'FILE_TOO_LARGE', `${asset.fileName || asset.name || 'This file'} is larger than ${UPLOAD_MAX_MB} MB`);
   if (tokenSecondsLeft() < 60) await touchSession();
-  const send = () => api('/platform/vendors/uploads', { method: 'POST', body: uploadForm(asset, purpose), timeoutMs: UPLOAD_TIMEOUT_MS });
+  const send = () => api(endpoint, { method: 'POST', body: uploadForm(asset, purpose), timeoutMs: UPLOAD_TIMEOUT_MS });
   let media;
   try {
     media = await send();

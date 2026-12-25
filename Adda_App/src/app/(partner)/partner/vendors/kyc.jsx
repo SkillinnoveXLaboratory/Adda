@@ -23,14 +23,14 @@ const DOC_HINTS = { panPhoto: 'Front of the PAN card, all text readable', aadhaa
  * One KYC document: thumbnail (image) or PDF tile, and "Choose" / "Replace" (photo library, camera or PDF). Uploads at
  * once through POST /platform/vendors/uploads (purpose kyc) and reports `{ _id, url, mimeType, sig }`.
  */
-export function KycDocPicker({ label, hint, value, onChange, error, onBusy, purpose = 'kyc', allowPdf = true, testID }) {
+export function KycDocPicker({ label, hint, value, onChange, error, onBusy, purpose = 'kyc', endpoint, allowPdf = true, testID }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const upload = async (asset) => {
     setBusy(true);
     onBusy?.(true);
     try {
-      onChange(await uploadVendorFile(asset, purpose));
+      onChange(await uploadVendorFile(asset, purpose, endpoint));
     } catch (err) {
       toast.error(err?.message || 'Upload failed');
     } finally {

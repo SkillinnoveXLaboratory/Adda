@@ -524,6 +524,48 @@ const societySchema = new Schema$5(
       verifiedAt: Date,
       verifiedBy: { type: ObjectId$5, ref: 'User' },
     },
+    // Payout KYC (skills/society-payouts): what Cashfree needs to pay dues straight into the society's bank account.
+    // Entered by the society admin (SocialPanel) or the Master Admin / a Partner; approval creates the Cashfree vendor.
+    payoutKyc: {
+      status: { type: String, enum: ['not_submitted', 'submitted', 'approved', 'rejected'], default: 'not_submitted' },
+      legalName: { type: String, maxlength: 120 },
+      accountType: { type: String, enum: ['individual', 'business'] },
+      lineOfBusiness: String,
+      gstin: String,
+      address: { type: String, maxlength: 300 },
+      city: { type: String, maxlength: 80 },
+      pincode: String,
+      contactName: { type: String, maxlength: 120 },
+      contactEmail: { type: String, maxlength: 200 },
+      contactPhone: String,
+      panEnc: { type: String, select: false },
+      panLast4: String,
+      aadhaarEnc: { type: String, select: false },
+      aadhaarLast4: String,
+      bankAccountHolder: { type: String, maxlength: 120 },
+      bankAccountEnc: { type: String, select: false },
+      bankAccountLast4: String,
+      bankIfsc: String,
+      bankName: { type: String, maxlength: 120 },
+      panPhoto: { type: ObjectId$5, ref: 'UploadedMedia' },
+      aadhaarFront: { type: ObjectId$5, ref: 'UploadedMedia' },
+      aadhaarBack: { type: ObjectId$5, ref: 'UploadedMedia' },
+      submittedAt: Date,
+      submittedBy: { type: ObjectId$5, ref: 'User' },
+      reviewedAt: Date,
+      reviewedBy: { type: ObjectId$5, ref: 'User' },
+      note: { type: String, maxlength: 500 },
+    },
+    payout: {
+      provider: String,
+      cfVendorId: String,
+      status: { type: String, enum: ['not_created', 'pending', 'active', 'failed', 'blocked'], default: 'not_created' },
+      providerStatus: String,
+      message: { type: String, maxlength: 300 },
+      docs: [{ _id: false, docType: String, media: { type: ObjectId$5, ref: 'UploadedMedia' }, status: String, remarks: String, at: Date }],
+      syncedHash: { type: String, select: false },
+      updatedAt: Date,
+    },
     openingBalancePaise: { type: Number, default: 0 },
     openingBalanceDate: Date,
     settings: {
@@ -1341,6 +1383,41 @@ subAdminPayoutSchema.index({ status: 1, createdAt: -1 });
 subAdminPayoutSchema.index({ subAdmin: 1 }, { unique: true, partialFilterExpression: { status: 'requested' } });
 const SubAdminPayout = mongoose.model('SubAdminPayout', subAdminPayoutSchema);
 
+/**
+ * Partner field visit (skills/partner-visits). Either assigned (owner / a Partner with visits.manage pre-enters the
+ * society name, address and planned spot, and picks the Partner) or logged by the Partner on the spot. Marking it
+ * visited stores the phone's GPS position at that moment (`visitLocation`, accuracy), the outcome and a note, plus
+ * `distanceM` from the planned spot. A visited visit is never edited; an assigned one can be cancelled (kept).
+ */
+const VISIT_OUTCOMES = ['interested', 'not_interested', 'follow_up', 'not_available', 'other'];
+const partnerVisitSchema = new mongoose.Schema(
+  {
+    partner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    status: { type: String, enum: ['assigned', 'visited', 'cancelled'], required: true },
+    societyName: { type: String, required: true, maxlength: 120 },
+    address: { type: String, maxlength: 300 },
+    location: geoPointField(), // planned spot (assigned visits)
+    locationLabel: { type: String, maxlength: 200 },
+    instructions: { type: String, maxlength: 500 },
+    dueDate: String, // YYYY-MM-DD (India)
+    assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    visitedAt: Date,
+    visitLocation: geoPointField(), // where the Partner was when they marked it visited
+    visitLocationLabel: { type: String, maxlength: 200 },
+    accuracyM: Number,
+    distanceM: Number,
+    outcome: { type: String, enum: VISIT_OUTCOMES },
+    note: { type: String, maxlength: 1000 },
+    cancelledAt: Date,
+    cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    cancelReason: { type: String, maxlength: 300 },
+  },
+  { timestamps: true },
+);
+partnerVisitSchema.index({ partner: 1, status: 1, createdAt: -1 });
+partnerVisitSchema.index({ status: 1, createdAt: -1 });
+const PartnerVisit = mongoose.model('PartnerVisit', partnerVisitSchema);
+
 
 const { Schema: Schema$2, model: model$2 } = mongoose;
 const ObjectId$2 = Schema$2.Types.ObjectId;
@@ -1691,7 +1768,7 @@ const mediaSchema = new Schema(
   {
     owner: { type: ObjectId, ref: 'User' },
     society: { type: ObjectId, ref: 'Society' },
-    purpose: { type: String, enum: ['complaint', 'post', 'property', 'marketplace', 'service', 'product', 'registration', 'expense', 'announcement', 'avatar', 'kyc', 'society_logo', 'vendor_logo', 'banner'], required: true },
+    purpose: { type: String, enum: ['complaint', 'post', 'property', 'marketplace', 'service', 'product', 'registration', 'expense', 'announcement', 'avatar', 'kyc', 'society_kyc', 'society_logo', 'vendor_logo', 'banner'], required: true },
     visibility: { type: String, enum: ['public', 'society', 'private'], required: true },
     storageKey: { type: String, required: true, unique: true },
     mimeType: { type: String, required: true },
@@ -2279,7 +2356,14 @@ const SIGNATURES = [
   { mime: 'image/png', ext: 'png', test: (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
   { mime: 'image/webp', ext: 'webp', test: (b) => b.subarray(0, 4).toString() === 'RIFF' && b.subarray(8, 12).toString() === 'WEBP' },
   { mime: 'application/pdf', ext: 'pdf', test: (b) => b.subarray(0, 5).toString() === '%PDF-' },
+  // Videos (app banners only): MP4 ("ftyp" box with a video brand — not HEIC/AVIF images, which share the box) and WebM.
+  { mime: 'video/mp4', ext: 'mp4', video: true, test: (b) => b.length > 12 && b.subarray(4, 8).toString() === 'ftyp' && /^(isom|iso2|iso4|iso5|iso6|mp41|mp42|avc1|dash|M4V |MSNV|3gp4|3gp5)$/.test(b.subarray(8, 12).toString('latin1')) },
+  { mime: 'video/webm', ext: 'webm', video: true, test: (b) => b.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) },
 ];
+const BANNER_VIDEO_MAX_MB = 30;
+const BANNER_IMAGE_MAX_MB = 5;
+/** Banner uploads only: room for a short video. Every other upload keeps MAX_UPLOAD_MB. */
+const bannerUploadMiddleware = multer({ storage: multer.memoryStorage(), limits: { fileSize: Math.max(env.MAX_UPLOAD_MB, BANNER_VIDEO_MAX_MB) * 1024 * 1024, files: 1 } }).single('file');
 
 const uploadMiddleware = multer({
   storage: multer.memoryStorage(),
@@ -2306,6 +2390,7 @@ async function storeUpload(file, { owner, society, purpose }) {
   if (!file?.buffer?.length) throw badRequest('No file uploaded (field name must be "file")');
   const sig = SIGNATURES.find((s) => s.test(file.buffer));
   if (!sig) throw badRequest('Unsupported file type. Upload JPG, PNG, WEBP or PDF.');
+  if (sig.video && purpose !== 'banner') throw badRequest('Unsupported file type. Upload JPG, PNG, WEBP or PDF.');
   if (sig.mime === 'application/pdf' && ['property', 'marketplace', 'service', 'post', 'avatar', 'vendor_logo', 'society_logo', 'banner'].includes(purpose)) throw badRequest('Only images are allowed here');
   const storageKey = `${new Date().toISOString().slice(0, 7)}/${randomToken(18)}.${sig.ext}`;
   const full = path.join(ROOT, storageKey);
@@ -2365,7 +2450,7 @@ async function profilePayload(user) {
     SocietyMembership.find({ user: user._id, status: { $in: ['pending', 'approved', 'rejected', 'suspended'] } })
       .sort({ updatedAt: -1 })
       .limit(10)
-      .populate('society', 'name code city area status')
+      .populate({ path: 'society', select: 'name code city area status logo', populate: { path: 'logo' } })
       .populate('building', 'name')
       .populate('flat', 'number floor')
       .lean(),
@@ -2383,7 +2468,7 @@ async function profilePayload(user) {
     needsProfile: !u.name,
     // Member wallet (skills/member-wallet). bonusToShow: the "you got ₹50" popup, until the member closes it.
     wallet: accountType === 'member' ? { balancePaise: u.walletPaise || 0, bonusToShow: u.joiningBonus?.creditedAt && !u.joiningBonus.seenAt ? { amountPaise: u.joiningBonus.amountPaise || JOINING_BONUS_PAISE } : null } : null,
-    memberships: memberships.map((m) => ({ _id: m._id, status: m.status, residentType: m.residentType, decisionReason: m.decisionReason, society: m.society, building: m.building, flat: m.flat, createdAt: m.createdAt, decidedAt: m.decidedAt })),
+    memberships: memberships.map((m) => ({ _id: m._id, status: m.status, residentType: m.residentType, decisionReason: m.decisionReason, society: m.society ? { ...m.society, logo: undefined, logoUrl: mediaUrl(m.society.logo) } : m.society, building: m.building, flat: m.flat, createdAt: m.createdAt, decidedAt: m.decidedAt })),
     staffRoles: staff.map((s) => ({ _id: s._id, role: s.role, title: s.title, society: s.society ? { ...s.society, logo: undefined, logoUrl: mediaUrl(s.society.logo) } : s.society })),
   };
 }
@@ -3604,6 +3689,24 @@ async function serveMedia(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', media.visibility === 'public' ? 'public, max-age=86400' : 'private, max-age=3600');
   if (media.mimeType === 'application/pdf') res.setHeader('Content-Disposition', `inline; filename="${(media.originalName || 'document.pdf').replace(/[^\w.-]/g, '_')}"`);
+  // Byte ranges: video players (iOS AVPlayer always, Android when seeking) ask for parts of the file.
+  const size = fs$1.statSync(full).size;
+  res.setHeader('Accept-Ranges', 'bytes');
+  const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
+  if (range && (range[1] || range[2])) {
+    let start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    let end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    if (!range[1]) end = size - 1;
+    if (start >= size || start > end) {
+      res.setHeader('Content-Range', `bytes */${size}`);
+      return res.status(416).end();
+    }
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+    res.setHeader('Content-Length', String(end - start + 1));
+    return fs$1.createReadStream(full, { start, end }).pipe(res);
+  }
+  res.setHeader('Content-Length', String(size));
   fs$1.createReadStream(full).pipe(res);
 }
 
@@ -4050,7 +4153,7 @@ async function cancelMembership(req, res) {
 async function home(req, res) {
   const m = req.membership;
   const [society, flat, dues, nextInvoice, openComplaints, announcements, bookings, unread, openPolls] = await Promise.all([
-    Society.findById(req.societyId).select('name code city area').lean(),
+    Society.findById(req.societyId).select('name code city area logo').populate('logo').lean(),
     Flat.findById(m.flat).populate('building', 'name').lean(),
     flatOutstanding(m.flat),
     MaintenanceInvoice.findOne({ flat: m.flat, active: true, status: { $in: ['unpaid', 'partially_paid'] } }).sort({ dueDate: 1 }).lean({ virtuals: true }),
@@ -4062,7 +4165,7 @@ async function home(req, res) {
   ]);
   const payments = await paymentAvailability(await Society.findById(req.societyId).select('payments').lean());
   res.json({
-    society,
+    society: society ? { ...society, logo: undefined, logoUrl: mediaUrl(society.logo) } : society, // logo shown in the member home header
     membership: { _id: m._id, residentType: m.residentType, flat: { _id: flat?._id, number: flat?.number, building: flat?.building?.name } },
     dues: { ...dues, nextInvoice: nextInvoice ? { _id: nextInvoice._id, period: nextInvoice.period, invoiceNumber: nextInvoice.invoiceNumber, totalPaise: nextInvoice.totalPaise, balancePaise: nextInvoice.totalPaise - nextInvoice.paidPaise, dueDate: nextInvoice.dueDate, overdue: nextInvoice.dueDate < new Date() } : null },
     openComplaints,
@@ -4515,6 +4618,7 @@ const PLATFORM_PERMISSIONS = [
   { area: 'dashboard', label: 'Dashboard', viewOnly: true, view: 'See platform totals and insights' },
   { area: 'applications', label: 'Society applications', view: 'See applications', manage: 'Approve, reject, mark under review (not ones they added)' },
   { area: 'onboarding', label: 'Add societies', view: 'See the societies they added and their status', manage: 'Add a new society (property details, layout plan) — sent for approval' },
+  { area: 'visits', label: 'Partner visits', view: 'See every partner’s society visits (where, when, outcome, note)', manage: 'Assign visits to partners (society name, address, map spot), edit or cancel them' },
   { area: 'societies', label: 'Societies', view: 'See societies and open their workspace (read only)', manage: 'Suspend / reactivate, payments, add society admins, act inside a society' },
   { area: 'members', label: 'Members directory', view: 'See members and profiles (masked)', manage: 'Reveal details, set password, sign out, change mobile, move membership' },
   { area: 'accounts', label: 'Accounts', view: 'See all accounts', manage: 'Enable / disable accounts' },
@@ -4731,7 +4835,7 @@ function errorHandler(err, req, res, _next) {
     body = { code: 'DUPLICATE', message: 'A record with these details already exists.', details: { fields: Object.keys(err.keyPattern || {}) } };
   } else if (err instanceof multer.MulterError) {
     status = 400;
-    body = { code: 'UPLOAD_REJECTED', message: err.code === 'LIMIT_FILE_SIZE' ? `File too large (max ${env.MAX_UPLOAD_MB} MB)` : err.message };
+    body = { code: 'UPLOAD_REJECTED', message: err.code === 'LIMIT_FILE_SIZE' ? `File too large (max ${/\/banners\/uploads$/.test(req.path) ? Math.max(env.MAX_UPLOAD_MB, BANNER_VIDEO_MAX_MB) : env.MAX_UPLOAD_MB} MB)` : err.message };
   } else if (err?.type === 'entity.parse.failed') {
     status = 400;
     body = { code: 'BAD_JSON', message: 'Malformed JSON body' };
@@ -7587,9 +7691,9 @@ function cashfreeVendorDetails(p, user) {
  * Uploads the PAN card file to Cashfree (vendor-docs API) unless this same file was already accepted there.
  * Only the PAN is sent: Cashfree requires PAN for every vendor; Aadhaar stays with NIVASA.
  */
-async function uploadPayoutDocs(p, vendorId) {
+async function uploadPayoutDocs(p, vendorId, storedDocs) {
   // Read the stored list as plain objects (copies of Mongoose subdocuments lose their fields).
-  const docs = ((await VendorProfile.findById(p._id).select('payout.docs').lean())?.payout?.docs || []).map((d) => ({ ...d }));
+  const docs = (storedDocs || (await VendorProfile.findById(p._id).select('payout.docs').lean())?.payout?.docs || []).map((d) => ({ ...d }));
   if (!p.panPhoto) return docs;
   const prev = docs.find((d) => d.docType === 'PAN');
   // Same file already with Cashfree → don't send it again (a file Cashfree rejected must be replaced, not re-sent);
@@ -7634,13 +7738,24 @@ async function ensureVendorPayout(userId) {
     await save({ status: 'failed', providerStatus: p.payout?.providerStatus || null, message: missing });
     return result();
   }
-  const details = cashfreeVendorDetails(p, user);
+  const patch = await cashfreeSync({ vendorId, known: Boolean(p.payout?.cfVendorId), prevHash: p.payout?.syncedHash, details: cashfreeVendorDetails(p, user), uploadDocs: () => uploadPayoutDocs(p, vendorId), saveHash: (syncedHash) => save({ syncedHash }) });
+  await save(patch);
+  return result();
+}
+const humanizeCf = (s) => String(s || '').toLowerCase().replace(/_/g, ' ');
+
+/**
+ * Shared Cashfree Easy Split sync (vendors and societies): creates the vendor if needed, sends changed details as an
+ * update, uploads documents, and turns Cashfree's answer into our payout patch. Never throws for Cashfree errors —
+ * they come back as `failed` with Cashfree's message.
+ */
+async function cashfreeSync({ vendorId, known, prevHash, details, uploadDocs, saveHash }) {
   const hash = sha256(JSON.stringify(details));
   let docs;
   let syncedHash;
   try {
     let v = null;
-    if (p.payout?.cfVendorId) {
+    if (known) {
       v = await provider.getVendor(vendorId).catch((err) => {
         if (err.providerStatus === 404 || /not exist|not found/i.test(err.message)) return null;
         throw err;
@@ -7655,13 +7770,13 @@ async function ensureVendorPayout(userId) {
         v = await provider.getVendor(vendorId);
       }
     }
-    if (syncedHash !== hash && p.payout?.syncedHash !== hash) {
+    if (syncedHash !== hash && prevHash !== hash) {
       // Details changed since the last sync (or the vendor pre-dates this record): send them as an update.
       await provider.updateVendor(vendorId, details);
       syncedHash = hash;
     }
-    if (syncedHash) await save({ syncedHash });
-    docs = await uploadPayoutDocs(p, vendorId);
+    if (syncedHash) await saveHash(syncedHash);
+    docs = await uploadDocs();
     v = await provider.getVendor(vendorId).catch(() => v);
     // Cashfree's verdict per document (related_docs) → our record.
     for (const rd of v?.related_docs || []) {
@@ -7675,13 +7790,11 @@ async function ensureVendorPayout(userId) {
     let message = base;
     if (status === 'pending') message = `${base}${env.CASHFREE_ENV === 'sandbox' ? ' In test mode this takes about 10 minutes.' : ''}`;
     if (problems.length) message = `${status === 'active' ? '' : `${message} `}${problems.join(' · ')}`;
-    await save({ status, providerStatus: v?.status || null, message: message ? message.slice(0, 300) : null, docs });
+    return { status, providerStatus: v?.status || null, message: message ? message.slice(0, 300) : null, docs };
   } catch (err) {
-    await save({ status: 'failed', providerStatus: null, message: String(err.message || 'Cashfree request failed').slice(0, 300), ...(docs ? { docs } : {}) });
+    return { status: 'failed', providerStatus: null, message: String(err.message || 'Cashfree request failed').slice(0, 300), ...(docs ? { docs } : {}) };
   }
-  return result();
 }
-const humanizeCf = (s) => String(s || '').toLowerCase().replace(/_/g, ' ');
 
 async function platformVendorPayout(req, res) {
   const user = await vendorUser(req.valid.params.id);
@@ -7730,6 +7843,182 @@ async function vendorRefreshPayout(req, res) {
   // Vendors may only refresh an account that exists on Cashfree; creation happens on KYC approval / by the Master Admin.
   if (!p?.payout?.cfVendorId || (p.payout.status === 'failed' && !p.payout.providerStatus)) return res.json(presentPayout(p));
   res.json(await ensureVendorPayout(req.user._id));
+}
+
+// ======================= Society payout account (skills/society-payouts) =======================
+// A society's own Cashfree Easy Split vendor: member dues / facility fees go 100% to the society's bank (no NIVASA
+// commission — societySplits sends the full amount). Master Admin or a Partner with societies.manage enters the KYC;
+// only the owner creates / refreshes the Cashfree account (moving money to a bank account stays owner-only).
+const SOCIETY_KYC_DOCS = ['panPhoto', 'aadhaarFront', 'aadhaarBack'];
+const SOCIETY_KYC_SECRET = '+payoutKyc.panEnc +payoutKyc.aadhaarEnc +payoutKyc.bankAccountEnc +payout.syncedHash';
+const societyPayoutKycBody = z
+  .object({
+    legalName: text(120, 2),
+    accountType: z.enum(['individual', 'business']).default('business'),
+    lineOfBusiness: z.enum(CF_LINES_OF_BUSINESS, { error: 'Choose the line of business from the list' }),
+    gstin: z.union([z.string().trim().toUpperCase().regex(GSTIN_RX, 'Enter a valid 15-character GSTIN, e.g. 27ABCDE1234F1Z5'), z.literal('')]).optional(),
+    address: optText(300),
+    city: optText(80),
+    contactName: text(120, 2),
+    contactEmail: email,
+    contactPhone: z.string().transform(digitsOnly).refine((v) => /^[6-9]\d{9}$/.test(v), 'Enter a valid 10-digit mobile number'),
+    // Secrets: send to set or change; leave out to keep the saved value.
+    pan: z.string().trim().toUpperCase().regex(PAN_RX, 'Enter a valid PAN, e.g. ABCDE1234F').optional(),
+    aadhaar: z.string().transform(digitsOnly).refine((v) => /^[2-9]\d{11}$/.test(v) && verhoeffValid(v), 'Enter a valid 12-digit Aadhaar number').optional(),
+    bankAccountHolder: text(120, 2),
+    bankAccountNumber: z.string().transform(digitsOnly).refine((v) => /^\d{9,18}$/.test(v), 'Enter a valid bank account number (9 to 18 digits)').optional(),
+    bankIfsc: z.string().trim().toUpperCase().regex(IFSC_RX, 'Enter a valid IFSC, e.g. SBIN0001234'),
+    bankName: optText(120),
+    panPhoto: objectId.optional(),
+    aadhaarFront: objectId.optional(),
+    aadhaarBack: objectId.optional(),
+  })
+  .strict();
+
+function presentSocietyPayoutKyc(s, docTtl = 600) {
+  const k = s?.payoutKyc || {};
+  return {
+    status: k.status || 'not_submitted',
+    legalName: k.legalName || null,
+    accountType: k.accountType || 'business',
+    lineOfBusiness: k.lineOfBusiness || null,
+    gstin: k.gstin || null,
+    address: k.address || null,
+    city: k.city || null,
+    contactName: k.contactName || null,
+    contactEmail: k.contactEmail || null,
+    contactPhone: k.contactPhone || null,
+    pan: maskTail(k.panLast4, 10),
+    aadhaar: k.aadhaarLast4 ? `XXXX XXXX ${k.aadhaarLast4}` : null,
+    bankAccountHolder: k.bankAccountHolder || null,
+    bankAccount: maskTail(k.bankAccountLast4, 10),
+    bankIfsc: k.bankIfsc || null,
+    bankName: k.bankName || null,
+    documents: Object.fromEntries(SOCIETY_KYC_DOCS.map((d) => [d, docOut(k[d], docTtl)])),
+    submittedAt: k.submittedAt || null,
+    submittedBy: k.submittedBy?.name || null,
+  };
+}
+
+async function societyPayoutView(societyId, user) {
+  const s = await Society.findById(societyId).select('name payoutKyc payout payments').populate([...SOCIETY_KYC_DOCS.map((d) => `payoutKyc.${d}`), { path: 'payoutKyc.submittedBy', select: 'name' }]).lean();
+  if (!s) throw notFound('Society');
+  return {
+    society: { _id: s._id, name: s.name },
+    kyc: presentSocietyPayoutKyc(s),
+    payout: presentPayout(s),
+    payments: { onlineEnabled: Boolean(s.payments?.onlineEnabled), settlementMode: s.payments?.settlementMode || 'none', linkedAccountId: s.payments?.linkedAccountId || null },
+    commissionPercent: 0,
+    canSync: user?.platformRole === 'super_admin',
+  };
+}
+
+async function getSocietyPayoutKyc(req, res) {
+  res.json(await societyPayoutView(req.valid.params.id, req.user));
+}
+
+/** Master Admin / Partner saves the society's payout KYC (PAN, Aadhaar, bank, business details). */
+async function saveSocietyPayoutKyc(req, res) {
+  const b = req.valid.body;
+  const s = await Society.findById(req.valid.params.id).select(SOCIETY_KYC_SECRET);
+  if (!s) throw notFound('Society');
+  const k = s.payoutKyc || {};
+  const pan = b.pan || (k.panEnc ? decryptKyc(k.panEnc) : null);
+  const problems = [];
+  if (!pan) problems.push({ path: 'pan', message: 'Enter the PAN' });
+  if (!b.aadhaar && !k.aadhaarEnc) problems.push({ path: 'aadhaar', message: 'Enter the Aadhaar number' });
+  if (!b.bankAccountNumber && !k.bankAccountEnc) problems.push({ path: 'bankAccountNumber', message: 'Enter the bank account number' });
+  for (const d of SOCIETY_KYC_DOCS) if (!b[d] && !k[d]) problems.push({ path: d, message: d === 'panPhoto' ? 'Upload the PAN card' : `Upload the Aadhaar ${d === 'aadhaarFront' ? 'front' : 'back'}` });
+  if (problems.length) throw new AppError(400, 'VALIDATION_ERROR', problems[0].message, problems);
+  if (b.gstin) assertGstinMatchesPan(b.gstin, pan);
+  // Only newly chosen files must be this admin's own society_kyc uploads.
+  const fresh = SOCIETY_KYC_DOCS.filter((d) => b[d] && String(b[d]) !== String(k[d] || ''));
+  if (fresh.length) await claimMedia(fresh.map((d) => b[d]), { owner: req.user._id, purpose: 'society_kyc', max: 3 });
+  const $set = {
+    'payoutKyc.status': 'submitted',
+    'payoutKyc.legalName': b.legalName,
+    'payoutKyc.accountType': b.accountType,
+    'payoutKyc.lineOfBusiness': b.lineOfBusiness,
+    'payoutKyc.gstin': b.gstin || null,
+    'payoutKyc.address': b.address || null,
+    'payoutKyc.city': b.city || null,
+    'payoutKyc.contactName': b.contactName,
+    'payoutKyc.contactEmail': b.contactEmail,
+    'payoutKyc.contactPhone': b.contactPhone,
+    'payoutKyc.bankAccountHolder': b.bankAccountHolder,
+    'payoutKyc.bankIfsc': b.bankIfsc,
+    'payoutKyc.bankName': b.bankName || null,
+    'payoutKyc.submittedAt': new Date(),
+    'payoutKyc.submittedBy': req.user._id,
+  };
+  if (b.pan) Object.assign($set, { 'payoutKyc.panEnc': encryptKyc(b.pan), 'payoutKyc.panLast4': b.pan.slice(-4) });
+  if (b.aadhaar) Object.assign($set, { 'payoutKyc.aadhaarEnc': encryptKyc(b.aadhaar), 'payoutKyc.aadhaarLast4': b.aadhaar.slice(-4) });
+  if (b.bankAccountNumber) Object.assign($set, { 'payoutKyc.bankAccountEnc': encryptKyc(b.bankAccountNumber), 'payoutKyc.bankAccountLast4': b.bankAccountNumber.slice(-4) });
+  for (const d of SOCIETY_KYC_DOCS) if (b[d]) $set[`payoutKyc.${d}`] = b[d];
+  await Society.updateOne({ _id: s._id }, { $set });
+  const changed = ['pan', 'aadhaar', 'bankAccountNumber', ...SOCIETY_KYC_DOCS].filter((f) => b[f] !== undefined);
+  await audit(req, { action: 'society.payout_kyc_saved', society: s._id, targetType: 'Society', targetId: s._id, summary: `Payout KYC saved for ${s.name}`, changes: { legalName: b.legalName, ifsc: b.bankIfsc, updated: changed } });
+  res.json(await societyPayoutView(s._id, req.user));
+}
+
+/** Cashfree vendor details for a society (decrypted only for this call). */
+function cashfreeSocietyDetails(k, name) {
+  return {
+    name: cfName(k.legalName || name) || 'NIVASA society',
+    email: k.contactEmail,
+    phone: k.contactPhone,
+    verify_account: env.CASHFREE_ENV === 'production',
+    dashboard_access: false,
+    bank: { account_number: decryptKyc(k.bankAccountEnc), account_holder: cfName(k.bankAccountHolder || k.legalName) || 'Account holder', ifsc: k.bankIfsc },
+    kyc_details: { account_type: k.accountType === 'individual' ? 'INDIVIDUAL' : 'BUSINESS', business_type: k.lineOfBusiness, pan: decryptKyc(k.panEnc), ...(k.gstin ? { gst: k.gstin } : {}) },
+  };
+}
+
+/**
+ * Creates / refreshes the society's Cashfree Easy Split vendor (id ns<societyId>). When Cashfree marks it ACTIVE the
+ * society's online collection switches to cashfree_split with this vendor, so member payments settle to its bank.
+ */
+async function ensureSocietyPayout(societyId) {
+  assertGatewayReady();
+  const s = await Society.findById(societyId).select(SOCIETY_KYC_SECRET);
+  if (!s) throw notFound('Society');
+  const k = s.payoutKyc || {};
+  if (k.status !== 'submitted' && k.status !== 'approved') throw conflict('Save the society payout KYC first.', 'KYC_REQUIRED');
+  const vendorId = s.payout?.cfVendorId || `ns${s._id}`;
+  const save = (patch) => {
+    const $set = { 'payout.provider': 'cashfree', 'payout.cfVendorId': vendorId, 'payout.updatedAt': new Date() };
+    for (const [key, v] of Object.entries(patch)) if (v !== undefined) $set[`payout.${key}`] = v;
+    return Society.updateOne({ _id: s._id }, { $set });
+  };
+  const missing = !k.contactEmail || !/^[6-9]\d{9}$/.test(k.contactPhone || '') ? 'Add the society contact email and mobile number.' : !k.bankAccountEnc || !k.bankIfsc || !k.panEnc ? 'Bank account / PAN details are missing.' : !k.lineOfBusiness ? 'Choose the line of business.' : null;
+  let patch;
+  if (missing) patch = { status: 'failed', providerStatus: s.payout?.providerStatus || null, message: missing };
+  else {
+    const stored = (s.toObject().payout?.docs || []).map((d) => ({ ...d }));
+    patch = await cashfreeSync({ vendorId, known: Boolean(s.payout?.cfVendorId), prevHash: s.payout?.syncedHash, details: cashfreeSocietyDetails(k, s.name), uploadDocs: () => uploadPayoutDocs({ panPhoto: k.panPhoto, panEnc: k.panEnc }, vendorId, stored), saveHash: (syncedHash) => save({ syncedHash }) });
+  }
+  await save(patch);
+  if (patch.status === 'active') {
+    await Society.updateOne({ _id: s._id }, { $set: { 'payoutKyc.status': 'approved', 'payments.onlineEnabled': true, 'payments.settlementMode': 'cashfree_split', 'payments.linkedAccountId': vendorId, 'payments.verifiedAt': new Date() } });
+  } else if (patch.status === 'blocked' && s.payments?.settlementMode === 'cashfree_split' && s.payments?.linkedAccountId === vendorId) {
+    // A blocked account can't receive money: stop online collection rather than fail every checkout.
+    await Society.updateOne({ _id: s._id }, { $set: { 'payments.onlineEnabled': false } });
+  }
+  return patch.status;
+}
+
+async function syncSocietyPayout(req, res) {
+  const status = await ensureSocietyPayout(req.valid.params.id);
+  await audit(req, { action: 'society.payout_sync', society: req.valid.params.id, targetType: 'Society', targetId: req.valid.params.id, summary: `Cashfree payout account: ${status}` });
+  res.json(await societyPayoutView(req.valid.params.id, req.user));
+}
+
+/** Society payout KYC documents uploaded by a Master Admin / Partner (private, owner = the uploader). */
+async function societyKycUpload(req, res) {
+  if (!req.file) throw badRequest('Choose a file to upload');
+  if (req.body?.purpose !== 'society_kyc') throw badRequest('purpose must be society_kyc');
+  const media = await storeUpload(req.file, { owner: req.user._id, society: null, purpose: 'society_kyc' });
+  res.status(201).json({ _id: media._id, url: mediaUrl(media, 600), mimeType: media.mimeType, size: media.size, purpose: media.purpose });
 }
 
 // ======================= Products (skills/vendor-products) =======================
@@ -9318,6 +9607,7 @@ async function overview(_req, res) {
   if (_req.user.platformRole !== 'super_admin') {
     for (const [key, perm] of Object.entries(OVERVIEW_COUNT_PERMS)) if (!platformAllows(_req.user, perm)) delete body.counts[key];
     delete body.counts.subAdminPayouts; // owner only (Partner payouts page)
+    body.counts.myOpenVisits = await PartnerVisit.countDocuments({ partner: _req.user._id, status: 'assigned' }); // My visits badge
     if (!platformAllows(_req.user, 'payments.view')) {
       delete body.payments30d;
       delete body.billing;
@@ -9439,7 +9729,7 @@ async function listSocieties(req, res) {
   ]);
   const m = Object.fromEntries(members.map((x) => [String(x._id), x.n]));
   const a = Object.fromEntries(admins.map((x) => [String(x._id), x.n]));
-  res.json({ ...page, items: page.items.map((s) => ({ ...s, residentCount: m[String(s._id)] || 0, staffCount: a[String(s._id)] || 0 })) });
+  res.json({ ...page, items: page.items.map((s) => ({ ...s, payoutKyc: { status: s.payoutKyc?.status || 'not_submitted' }, payout: { status: s.payout?.status || 'not_created' }, residentCount: m[String(s._id)] || 0, staffCount: a[String(s._id)] || 0 })) });
 }
 
 async function getSociety(req, res) {
@@ -9451,7 +9741,7 @@ async function getSociety(req, res) {
     SocietyMembership.countDocuments({ society: s._id, status: 'approved' }),
     MaintenanceInvoice.aggregate([{ $match: { society: s._id, active: true } }, { $group: { _id: null, billed: { $sum: '$totalPaise' }, collected: { $sum: '$paidPaise' }, n: { $sum: 1 } } }]),
   ]);
-  res.json({ ...s, logo: logoOut(s.logo), location: presentLocation(s), locationLabel: undefined, staff: maskPersonalData(staff), residentCount: residents, financeSummary: { invoices: invoices[0]?.n || 0, billedPaise: invoices[0]?.billed || 0, collectedPaise: invoices[0]?.collected || 0 } });
+  res.json({ ...s, payoutKyc: { status: s.payoutKyc?.status || 'not_submitted' }, payout: { status: s.payout?.status || 'not_created' }, logo: logoOut(s.logo), location: presentLocation(s), locationLabel: undefined, staff: maskPersonalData(staff), residentCount: residents, financeSummary: { invoices: invoices[0]?.n || 0, billedPaise: invoices[0]?.billed || 0, collectedPaise: invoices[0]?.collected || 0 } });
 }
 
 const setSocietyStatus = (status) => async (req, res) => {
@@ -10165,6 +10455,10 @@ platformRouter.get('/societies/:id', requirePlatformPerm('societies.view'), id, 
 platformRouter.post('/societies/:id/suspend', requirePlatformPerm('societies.manage'), id, reason, setSocietyStatus('suspended'));
 platformRouter.post('/societies/:id/reactivate', requirePlatformPerm('societies.manage'), id, validate({ body: decision }), setSocietyStatus('active'));
 platformRouter.patch('/societies/:id/payments', requirePlatformPerm('societies.manage'), id, validate({ body: societyPayments }), updateSocietyPayments);
+platformRouter.post('/societies/uploads', requirePlatformPerm('societies.manage'), drainUnreadBody, uploadLimiter, uploadMiddleware, societyKycUpload);
+platformRouter.get('/societies/:id/payout-kyc', requirePlatformPerm('societies.view'), id, getSocietyPayoutKyc);
+platformRouter.put('/societies/:id/payout-kyc', requirePlatformPerm('societies.manage'), id, validate({ body: societyPayoutKycBody }), saveSocietyPayoutKyc);
+platformRouter.post('/societies/:id/payout', requireOwner, id, syncSocietyPayout);
 platformRouter.post('/societies/:id/admins', requirePlatformPerm('societies.manage'), id, validate({ body: adminCreate }), addSocietyAdmin);
 platformRouter.post('/staff/:id/reset-link', requirePlatformPerm('societies.manage'), id, issueStaffSetupLink);
 
@@ -10357,6 +10651,211 @@ async function setVendorSubAdminShare(req, res) {
   await audit(req, { action: 'platform.vendor_subadmin_share', targetType: 'User', targetId: user._id, summary: `${creator.name || 'Partner'} gets ${bps / 100}% of NIVASA's net`, changes: { before: (p.subAdminShareBps || 0) / 100, after: bps / 100 } });
   res.json({ subAdminShare: { subAdmin: { _id: creator._id, name: creator.name || null }, sharePercent: bps / 100 } });
 }
+
+// ======================= Partner visits (skills/partner-visits) =======================
+/** "My visits" is for Partners (every Partner, no permission needed); the owner uses Partner visits (area visits). */
+function requirePartner(req, _res, next) {
+  if (req.user?.platformRole !== 'sub_admin') throw forbidden('Visits are recorded by partners. Use Partner visits to see and assign them.', 'SUB_ADMIN_ONLY');
+  next();
+}
+const visitStatus = z.enum(['assigned', 'visited', 'cancelled']);
+const visitListQuery = pageQuery.extend({ status: visitStatus.optional(), partner: objectId.optional() });
+const myVisitQuery = pageQuery.extend({ status: visitStatus.optional() });
+// Where the Partner is right now (GPS), how sure the phone is, and what happened.
+const visitReport = {
+  location: geoInput,
+  accuracyM: z.number().min(0).max(100000).optional(),
+  outcome: z.enum(VISIT_OUTCOMES, { error: 'Choose what happened at the visit' }),
+  note: optText(1000),
+};
+const visitReportCheck = (v, ctx) => {
+  if (v.outcome === 'other' && !v.note) ctx.addIssue({ code: 'custom', path: ['note'], message: 'Write a short note about what happened' });
+};
+const myVisitBody = z.object({ societyName: text(120, 2), address: optText(300), ...visitReport }).strict().superRefine(visitReportCheck);
+const visitDoneBody = z.object(visitReport).strict().superRefine(visitReportCheck);
+const visitAssignBody = z.object({ partnerId: objectId, societyName: text(120, 2), address: optText(300), location: geoInput.optional(), instructions: optText(500), dueDate: date.optional() }).strict();
+const visitEditBody = z
+  .object({ partnerId: objectId.optional(), societyName: text(120, 2).optional(), address: optText(300).nullable().optional(), location: geoInput.nullable().optional(), instructions: optText(500).nullable().optional(), dueDate: date.nullable().optional() })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, 'Nothing to change');
+const visitCancelBody = z.object({ reason: optText(300) }).strict();
+
+const OUTCOME_LABEL = { interested: 'Interested', not_interested: 'Not interested', follow_up: 'Follow up later', not_available: 'Nobody available', other: 'Other' };
+const geoOut = (point, label) => (Array.isArray(point?.coordinates) && point.coordinates.length === 2 ? { lat: point.coordinates[1], lng: point.coordinates[0], label: label || null } : null);
+const personOut = (u) => (u && typeof u === 'object' && u._id ? { _id: u._id, name: u.name, email: u.email } : u ? { _id: u } : null);
+function presentVisit(v) {
+  return {
+    _id: v._id,
+    status: v.status,
+    source: v.assignedBy ? 'assigned' : 'self',
+    partner: personOut(v.partner),
+    societyName: v.societyName,
+    address: v.address || null,
+    location: geoOut(v.location, v.locationLabel),
+    instructions: v.instructions || null,
+    dueDate: v.dueDate || null,
+    assignedBy: personOut(v.assignedBy),
+    visitedAt: v.visitedAt || null,
+    visitLocation: geoOut(v.visitLocation, v.visitLocationLabel),
+    accuracyM: v.accuracyM ?? null,
+    distanceM: v.distanceM ?? null,
+    outcome: v.outcome || null,
+    outcomeLabel: v.outcome ? OUTCOME_LABEL[v.outcome] : null,
+    note: v.note || null,
+    cancelledAt: v.cancelledAt || null,
+    cancelReason: v.cancelReason || null,
+    createdAt: v.createdAt,
+  };
+}
+const VISIT_POPULATE = [{ path: 'partner', select: 'name email' }, { path: 'assignedBy', select: 'name email' }];
+const loadVisit = async (id) => presentVisit(await PartnerVisit.findById(id).populate(VISIT_POPULATE).lean());
+/** Fields recorded when a visit is marked visited (GPS spot, accuracy, outcome, note, distance from the plan). */
+function visitReportFields(b, planned) {
+  const distanceM = planned?.coordinates?.length === 2 ? Math.round(haversineKm(planned.coordinates[1], planned.coordinates[0], b.location.lat, b.location.lng) * 1000) : undefined;
+  return {
+    status: 'visited',
+    visitedAt: new Date(),
+    visitLocation: toGeoPoint(b.location),
+    ...(b.location.label ? { visitLocationLabel: b.location.label } : {}),
+    ...(b.accuracyM !== undefined ? { accuracyM: Math.round(b.accuracyM) } : {}),
+    ...(distanceM !== undefined ? { distanceM } : {}),
+    outcome: b.outcome,
+    ...(b.note ? { note: b.note } : {}),
+  };
+}
+const activePartner = async (id) => {
+  const u = await User.findOne({ _id: id, platformRole: 'sub_admin' }).select('name email status').lean();
+  if (!u) throw badRequest('Choose a partner');
+  if (u.status && u.status !== 'active') throw badRequest(`${u.name} is disabled. Enable them first or choose another partner.`);
+  return u;
+};
+const VISIT_ORDER = { assigned: { dueDate: 1, createdAt: 1 }, visited: { visitedAt: -1 }, cancelled: { cancelledAt: -1 } };
+
+async function listMyVisits(req, res) {
+  const q = req.valid.query;
+  const filter = { partner: req.user._id };
+  if (q.status) filter.status = q.status;
+  if (q.q) filter.societyName = new RegExp(escapeRegex(q.q), 'i');
+  const limit = Math.min(100, q.limit || 20);
+  const pageNo = q.page || 1;
+  const [items, total, counts] = await Promise.all([
+    PartnerVisit.find(filter).sort({ ...(VISIT_ORDER[q.status] || { createdAt: -1 }), _id: -1 }).skip((pageNo - 1) * limit).limit(limit).populate(VISIT_POPULATE).lean(),
+    PartnerVisit.countDocuments(filter),
+    PartnerVisit.aggregate([{ $match: { partner: req.user._id } }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
+  ]);
+  res.json({ items: items.map(presentVisit), page: pageNo, limit, total, pages: Math.ceil(total / limit), counts: Object.fromEntries(counts.map((c) => [c._id, c.n])) });
+}
+
+async function getMyVisit(req, res) {
+  const v = await PartnerVisit.findOne({ _id: req.valid.params.id, partner: req.user._id }).populate(VISIT_POPULATE).lean();
+  if (!v) throw notFound('Visit');
+  res.json(presentVisit(v));
+}
+
+async function logMyVisit(req, res) {
+  const b = req.valid.body;
+  const doc = await PartnerVisit.create({ partner: req.user._id, societyName: b.societyName, ...(b.address ? { address: b.address } : {}), ...visitReportFields(b, null) });
+  await audit(req, { action: 'platform.visit_logged', targetType: 'PartnerVisit', targetId: doc._id, summary: `${b.societyName}: ${OUTCOME_LABEL[b.outcome]}` });
+  res.status(201).json(await loadVisit(doc._id));
+}
+
+async function completeMyVisit(req, res) {
+  const b = req.valid.body;
+  const v = await PartnerVisit.findOne({ _id: req.valid.params.id, partner: req.user._id }).select('status location societyName').lean();
+  if (!v) throw notFound('Visit');
+  if (v.status !== 'assigned') throw conflict(v.status === 'visited' ? 'This visit is already marked visited.' : 'This visit was cancelled.', 'VISIT_CLOSED');
+  // Status guard in the update: a double tap or a second phone can't record it twice.
+  const done = await PartnerVisit.findOneAndUpdate({ _id: v._id, partner: req.user._id, status: 'assigned' }, { $set: visitReportFields(b, v.location) }, { returnDocument: 'after' });
+  if (!done) throw conflict('This visit was just changed. Pull to refresh.', 'VISIT_CLOSED');
+  await audit(req, { action: 'platform.visit_completed', targetType: 'PartnerVisit', targetId: v._id, summary: `${v.societyName}: ${OUTCOME_LABEL[b.outcome]}${done.distanceM !== undefined ? ` (${done.distanceM} m from the planned spot)` : ''}` });
+  res.json(await loadVisit(v._id));
+}
+
+async function listVisits(req, res) {
+  const q = req.valid.query;
+  const filter = {};
+  if (q.partner) filter.partner = q.partner;
+  const base = { ...filter };
+  if (q.status) filter.status = q.status;
+  if (q.q) filter.societyName = new RegExp(escapeRegex(q.q), 'i');
+  const limit = Math.min(100, q.limit || 20);
+  const pageNo = q.page || 1;
+  const [items, total, counts] = await Promise.all([
+    PartnerVisit.find(filter).sort({ ...(VISIT_ORDER[q.status] || { updatedAt: -1 }), _id: -1 }).skip((pageNo - 1) * limit).limit(limit).populate(VISIT_POPULATE).lean(),
+    PartnerVisit.countDocuments(filter),
+    PartnerVisit.aggregate([{ $match: base.partner ? { partner: new mongoose.Types.ObjectId(String(base.partner)) } : {} }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
+  ]);
+  res.json({ items: items.map(presentVisit), page: pageNo, limit, total, pages: Math.ceil(total / limit), counts: Object.fromEntries(counts.map((c) => [c._id, c.n])) });
+}
+
+async function visitPartners(_req, res) {
+  const items = await User.find({ platformRole: 'sub_admin' }).select('name email status').sort({ name: 1 }).lean();
+  res.json({ items: items.map((u) => ({ _id: u._id, name: u.name, email: u.email, active: !u.status || u.status === 'active' })) });
+}
+
+async function assignVisit(req, res) {
+  const b = req.valid.body;
+  const p = await activePartner(b.partnerId);
+  const doc = await PartnerVisit.create({
+    partner: p._id,
+    status: 'assigned',
+    assignedBy: req.user._id,
+    societyName: b.societyName,
+    ...(b.address ? { address: b.address } : {}),
+    ...locationFields(b.location),
+    ...(b.instructions ? { instructions: b.instructions } : {}),
+    ...(b.dueDate ? { dueDate: b.dueDate } : {}),
+  });
+  await audit(req, { action: 'platform.visit_assigned', targetType: 'PartnerVisit', targetId: doc._id, summary: `${b.societyName} → ${p.name}${b.dueDate ? ` by ${b.dueDate}` : ''}` });
+  res.status(201).json(await loadVisit(doc._id));
+}
+
+async function updateVisit(req, res) {
+  const b = req.valid.body;
+  const $set = {};
+  const $unset = {};
+  let partnerName;
+  if (b.partnerId) {
+    const p = await activePartner(b.partnerId);
+    $set.partner = p._id;
+    partnerName = p.name;
+  }
+  if (b.societyName) $set.societyName = b.societyName;
+  for (const k of ['address', 'instructions', 'dueDate']) if (b[k] !== undefined) (b[k] ? ($set[k] = b[k]) : ($unset[k] = 1));
+  if (b.location !== undefined) {
+    const ops = locationOps(b.location);
+    Object.assign($set, ops.$set || {});
+    Object.assign($unset, ops.$unset || {});
+  }
+  const v = await PartnerVisit.findOneAndUpdate({ _id: req.valid.params.id, status: 'assigned' }, { ...(Object.keys($set).length ? { $set } : {}), ...(Object.keys($unset).length ? { $unset } : {}) }, { returnDocument: 'after' });
+  if (!v) {
+    if (!(await PartnerVisit.exists({ _id: req.valid.params.id }))) throw notFound('Visit');
+    throw conflict('Only visits that are still to be done can be changed.', 'VISIT_CLOSED');
+  }
+  await audit(req, { action: 'platform.visit_updated', targetType: 'PartnerVisit', targetId: v._id, summary: `${v.societyName}${partnerName ? ` → ${partnerName}` : ''}: ${Object.keys({ ...$set, ...$unset }).join(', ')}` });
+  res.json(await loadVisit(v._id));
+}
+
+async function cancelVisit(req, res) {
+  const b = req.valid.body;
+  const v = await PartnerVisit.findOneAndUpdate({ _id: req.valid.params.id, status: 'assigned' }, { $set: { status: 'cancelled', cancelledAt: new Date(), cancelledBy: req.user._id, ...(b.reason ? { cancelReason: b.reason } : {}) } }, { returnDocument: 'after' });
+  if (!v) {
+    if (!(await PartnerVisit.exists({ _id: req.valid.params.id }))) throw notFound('Visit');
+    throw conflict('Only visits that are still to be done can be cancelled.', 'VISIT_CLOSED');
+  }
+  await audit(req, { action: 'platform.visit_cancelled', targetType: 'PartnerVisit', targetId: v._id, summary: `${v.societyName}${b.reason ? `: ${b.reason}` : ''}` });
+  res.json(await loadVisit(v._id));
+}
+
+platformRouter.get('/my-visits', requirePartner, validate({ query: myVisitQuery }), listMyVisits);
+platformRouter.get('/my-visits/:id', requirePartner, validate({ params: idParam }), getMyVisit);
+platformRouter.post('/my-visits', requirePartner, validate({ body: myVisitBody }), logMyVisit);
+platformRouter.post('/my-visits/:id/visit', requirePartner, validate({ params: idParam, body: visitDoneBody }), completeMyVisit);
+platformRouter.get('/visits', requirePlatformPerm('visits.view'), validate({ query: visitListQuery }), listVisits);
+platformRouter.get('/visits/partners', requirePlatformPerm('visits.view'), visitPartners);
+platformRouter.post('/visits', requirePlatformPerm('visits.manage'), validate({ body: visitAssignBody }), assignVisit);
+platformRouter.patch('/visits/:id', requirePlatformPerm('visits.manage'), validate({ params: idParam, body: visitEditBody }), updateVisit);
+platformRouter.post('/visits/:id/cancel', requirePlatformPerm('visits.manage'), validate({ params: idParam, body: visitCancelBody }), cancelVisit);
 
 platformRouter.get('/my-earnings', requireSubAdmin, myEarnings);
 platformRouter.post('/my-earnings/withdrawals', requireSubAdmin, validate({ body: withdrawalBody }), requestWithdrawal);
@@ -10822,32 +11321,48 @@ const bannerUpdateBody = z
 // Banner size on the app screen, per audience (Master Admin → Banners → Display). Shape = width : height.
 const BANNER_SHAPES = { wide: { label: 'Wide 3:1', ratio: 3 }, standard: { label: 'Standard 5:2', ratio: 2.5 }, tall: { label: 'Tall 2:1', ratio: 2 }, photo: { label: 'Photo 16:9', ratio: 16 / 9 } };
 const BANNER_DISPLAY_DEFAULT = { shape: 'standard', fullWidth: false };
-const bannerDisplayBody = z.object({ shape: z.enum(Object.keys(BANNER_SHAPES)), fullWidth: z.boolean() }).strict();
+// Custom = any width : height between 1:1 (square) and 5:1 (very wide strip), whole numbers 1–100.
+const bannerDisplayBody = z
+  .object({ shape: z.enum([...Object.keys(BANNER_SHAPES), 'custom']), fullWidth: z.boolean(), width: z.number().int().min(1).max(100).optional(), height: z.number().int().min(1).max(100).optional() })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.shape !== 'custom') return;
+    if (!v.width || !v.height) return ctx.addIssue({ code: 'custom', path: ['width'], message: 'Enter the width and height (e.g. 4 and 1)' });
+    const r = v.width / v.height;
+    if (r < 1 || r > 5) ctx.addIssue({ code: 'custom', path: ['width'], message: 'Choose between 1:1 (square) and 5:1 (very wide)' });
+  })
+  .transform((v) => (v.shape === 'custom' ? v : { shape: v.shape, fullWidth: v.fullWidth }));
+const shapeLabel = (v) => (v.shape === 'custom' ? `Custom ${v.width}:${v.height}` : BANNER_SHAPES[v.shape].label);
 async function bannerDisplay(audience) {
   const v = await platformSetting(`banners.display.${audience}`, null);
+  const fullWidth = typeof v?.fullWidth === 'boolean' ? v.fullWidth : BANNER_DISPLAY_DEFAULT.fullWidth;
+  if (v?.shape === 'custom' && v.width > 0 && v.height > 0) return { shape: 'custom', width: v.width, height: v.height, aspectRatio: v.width / v.height, fullWidth };
   const shape = BANNER_SHAPES[v?.shape] ? v.shape : BANNER_DISPLAY_DEFAULT.shape;
-  return { shape, aspectRatio: BANNER_SHAPES[shape].ratio, fullWidth: typeof v?.fullWidth === 'boolean' ? v.fullWidth : BANNER_DISPLAY_DEFAULT.fullWidth };
+  return { shape, aspectRatio: BANNER_SHAPES[shape].ratio, fullWidth };
 }
 async function setBannerDisplay(req, res) {
   const audience = req.params.audience;
   if (!['member', 'vendor'].includes(audience)) throw notFound('Banner screen');
   const value = req.valid.body;
   await PlatformSetting.findOneAndUpdate({ key: `banners.display.${audience}` }, { value, updatedBy: req.user._id }, { upsert: true });
-  await audit(req, { action: 'platform.banner_display', targetType: 'PlatformSetting', targetId: `banners.display.${audience}`, summary: `${audience} banners: ${BANNER_SHAPES[value.shape].label}${value.fullWidth ? ', full width' : ''}`, changes: value });
+  await audit(req, { action: 'platform.banner_display', targetType: 'PlatformSetting', targetId: `banners.display.${audience}`, summary: `${audience} banners: ${shapeLabel(value)}${value.fullWidth ? ', full width' : ''}`, changes: value });
   res.json(await bannerDisplay(audience));
 }
 
-const presentBanner = (b) => ({ _id: b._id, audience: b.audience, title: b.title || null, active: b.active, sort: b.sort, imageUrl: mediaUrl(b.image), createdAt: b.createdAt });
+const isVideoMedia = (m) => /^video\//.test(m?.mimeType || '');
+const presentBanner = (b) => ({ _id: b._id, audience: b.audience, title: b.title || null, active: b.active, sort: b.sort, mediaType: isVideoMedia(b.image) ? 'video' : 'image', imageUrl: isVideoMedia(b.image) ? null : mediaUrl(b.image), videoUrl: isVideoMedia(b.image) ? mediaUrl(b.image) : null, createdAt: b.createdAt });
 
 async function listBannersPlatform(_req, res) {
   const items = await Banner.find({}).populate('image').sort({ sort: 1, createdAt: 1 }).lean();
   const [member, vendor] = await Promise.all([bannerDisplay('member'), bannerDisplay('vendor')]);
-  res.json({ member: items.filter((b) => b.audience === 'member').map(presentBanner), vendor: items.filter((b) => b.audience === 'vendor').map(presentBanner), limit: BANNER_LIMIT, display: { member, vendor }, shapes: Object.entries(BANNER_SHAPES).map(([key, v]) => ({ key, label: v.label, aspectRatio: v.ratio })) });
+  res.json({ member: items.filter((b) => b.audience === 'member').map(presentBanner), vendor: items.filter((b) => b.audience === 'vendor').map(presentBanner), limit: BANNER_LIMIT, display: { member, vendor }, shapes: [...Object.entries(BANNER_SHAPES).map(([key, v]) => ({ key, label: v.label, aspectRatio: v.ratio })), { key: 'custom', label: 'Custom', aspectRatio: null, custom: true, min: 1, max: 5 }] });
 }
 
 async function uploadBannerImage(req, res) {
-  if (!req.file) throw badRequest('Choose an image to upload');
-  if (req.file.size > 5 * 1024 * 1024) throw badRequest('Banner images must be 5 MB or smaller');
+  if (!req.file) throw badRequest('Choose an image or a video to upload');
+  const sig = SIGNATURES.find((x) => x.test(req.file.buffer));
+  if (sig?.video && req.file.size > BANNER_VIDEO_MAX_MB * 1024 * 1024) throw badRequest(`Banner videos must be ${BANNER_VIDEO_MAX_MB} MB or smaller`);
+  if (!sig?.video && req.file.size > BANNER_IMAGE_MAX_MB * 1024 * 1024) throw badRequest(`Banner images must be ${BANNER_IMAGE_MAX_MB} MB or smaller`);
   const media = await storeUpload(req.file, { owner: req.user._id, society: null, purpose: 'banner' });
   res.status(201).json({ _id: media._id, url: mediaUrl(media), mimeType: media.mimeType, size: media.size });
 }
@@ -10886,11 +11401,13 @@ async function appBanners(req, res) {
   const audience = req.user.accountType === 'vendor' ? 'vendor' : req.user.accountType === 'delivery' ? null : 'member';
   if (!audience) return res.json({ items: [], display: { ...BANNER_DISPLAY_DEFAULT, aspectRatio: BANNER_SHAPES.standard.ratio } });
   const [items, display] = await Promise.all([Banner.find({ audience, active: true }).populate('image').sort({ sort: 1, createdAt: 1 }).limit(BANNER_LIMIT).lean(), bannerDisplay(audience)]);
-  res.json({ items: items.filter((b) => b.image).map((b) => ({ _id: b._id, title: b.title || null, imageUrl: mediaUrl(b.image) })), display });
+  // Older app builds only draw images: they get video banners only when they ask with ?media=video.
+  const videos = String(req.query.media || '').split(',').includes('video');
+  res.json({ items: items.filter((b) => b.image && (videos || !isVideoMedia(b.image))).map((b) => ({ _id: b._id, title: b.title || null, mediaType: isVideoMedia(b.image) ? 'video' : 'image', imageUrl: isVideoMedia(b.image) ? null : mediaUrl(b.image), videoUrl: isVideoMedia(b.image) ? mediaUrl(b.image) : null })), display });
 }
 
 platformRouter.get('/banners', requirePlatformPerm('banners.view'), listBannersPlatform);
-platformRouter.post('/banners/uploads', requirePlatformPerm('banners.manage'), drainUnreadBody, uploadLimiter, uploadMiddleware, uploadBannerImage);
+platformRouter.post('/banners/uploads', requirePlatformPerm('banners.manage'), drainUnreadBody, uploadLimiter, bannerUploadMiddleware, uploadBannerImage);
 platformRouter.post('/banners', requirePlatformPerm('banners.manage'), validate({ body: bannerCreateBody }), createBanner);
 platformRouter.put('/banners/display/:audience', requirePlatformPerm('banners.manage'), validate({ body: bannerDisplayBody }), setBannerDisplay);
 platformRouter.patch('/banners/:id', requirePlatformPerm('banners.manage'), id, validate({ body: bannerUpdateBody }), updateBanner);
@@ -11260,7 +11777,8 @@ async function startServer() {
 async function dbInit() {
   await connectDatabase();
   const synced = [];
-  for (const model of Object.values(models)) {
+  // Every registered model (newer ones like PartnerVisit are not in the `models` list); production has autoIndex off.
+  for (const model of new Set([...Object.values(models), ...Object.values(mongoose.models)])) {
     if (model?.prototype instanceof mongoose.Model) {
       await model.syncIndexes();
       synced.push(model.modelName);

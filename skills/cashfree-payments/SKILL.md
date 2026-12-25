@@ -100,3 +100,6 @@ cd Adda_App && npm run vendor-check && npm run products-check
 ```
 Review: client-sent amounts; a success shown before `refresh` says paid; secrets in clients; settlement numbers that
 differ between cash and online; refunds applied twice; split amount ≠ vendor earnings.
+
+## Society payout account
+Societies get their own Cashfree vendor (`ns<societyId>`) from a KYC entered by the Master Admin / a Partner — see **skills/society-payouts**. Society payments carry no commission; the owner alone creates / refreshes the account.

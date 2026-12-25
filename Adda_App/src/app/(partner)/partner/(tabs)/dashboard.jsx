@@ -40,7 +40,7 @@ export default function PartnerDashboard() {
   const error = (!o && overview.error) || (!ins && insights.error);
 
   return (
-    <PartnerScreen area="dashboard" title="Dashboard" refreshing={refreshing} onRefresh={refresh}>
+    <PartnerScreen tab area="dashboard" title="Dashboard" refreshing={refreshing} onRefresh={refresh}>
       {loading ? <LoadingList rows={4} card={96} /> : null}
       {!loading && error ? <ErrorState error={error} onRetry={() => (overview.reload(), insights.reload())} /> : null}
       {o && ins ? <Body o={o} ins={ins} regs={regs} showApps={showApps} canView={canView} /> : null}
@@ -85,7 +85,7 @@ function Body({ o, ins, regs, showApps, canView }) {
       {metrics.length ? (
         <View style={styles.grid}>
           {metrics.map((m) => (
-            <Metric key={m.key} {...m} testID={`partner-dashboard-card-${m.key}`} />
+            <Metric key={m.key} label={m.label} value={m.value} foot={m.foot} icon={m.icon} tone={m.tone} onPress={m.onPress} testID={`partner-dashboard-card-${m.key}`} />
           ))}
         </View>
       ) : null}

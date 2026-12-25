@@ -45,7 +45,7 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "NIVASA uses your location only while you use the app: to find services near you and to pin your shop on the map.",
+          "locationWhenInUsePermission": "NIVASA uses your location only while you use the app: to find services near you, to pin your shop or a society on the map, and to save where a partner visit happened.",
           "isAndroidBackgroundLocationEnabled": false,
           "isAndroidForegroundServiceEnabled": false,
           "isIosBackgroundLocationEnabled": false
@@ -61,7 +61,8 @@
         }
       ],
       "./plugins/withReleaseSigning",
-      "./plugins/withOptionalHardware"
+      "./plugins/withOptionalHardware",
+      "expo-video"
     ],
     "experiments": {
       "typedRoutes": false

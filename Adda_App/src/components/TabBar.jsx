@@ -6,7 +6,8 @@ import { T } from './Text';
 import { colors } from '../theme';
 
 /**
- * Template bottom navigation. `tabs` maps route name → [activeIcon, icon, label, pill?].
+ * Template bottom navigation. `tabs` maps route name → [activeIcon, icon, label, pill?, href?].
+ * Routes missing from `tabs` are not drawn (e.g. a Partner tab hidden by permission).
  * The first ("home") tab shows the navy pill with a gold icon when active; the others a soft gold circle.
  */
 export function TabBar({ state, tabs }) {
@@ -14,11 +15,12 @@ export function TabBar({ state, tabs }) {
   return (
     <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 8) }]} accessibilityRole="tablist">
       {state.routes.map((route, index) => {
-        const [on, off, label, pill] = tabs[route.name] || ['ellipse', 'ellipse-outline', route.name];
+        if (!tabs[route.name]) return null;
+        const [on, off, label, pill, href] = tabs[route.name];
         const focused = state.index === index;
         const go = () => {
           // Navigate by URL: each tab file is a route of the same name (/home, /manage, …).
-          if (!focused) router.navigate(`/${route.name}`);
+          if (!focused) router.navigate(href || `/${route.name}`);
         };
         const common = { accessibilityState: { selected: focused }, accessibilityLabel: label, testID: `tab-${route.name}`, onPress: go };
         if (focused && pill) {

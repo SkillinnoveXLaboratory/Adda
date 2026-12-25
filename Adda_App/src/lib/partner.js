@@ -19,6 +19,7 @@ export const PARTNER_SECTIONS = [
   {
     title: 'Overview',
     items: [
+      { key: 'my-visits', area: null, label: 'My visits', icon: 'walk-outline', href: '/partner/visits', badge: 'myOpenVisits' },
       { key: 'dashboard', area: 'dashboard', label: 'Dashboard', icon: 'speedometer-outline', href: '/partner/dashboard' },
       { key: 'my-earnings', area: null, label: 'My earnings', icon: 'cash-outline', href: '/partner/my-earnings' },
       { key: 'security', area: null, label: 'My security', icon: 'lock-closed-outline', href: '/partner/security' },
@@ -28,6 +29,7 @@ export const PARTNER_SECTIONS = [
     title: 'Societies',
     items: [
       { key: 'add-society', area: 'onboarding', label: 'Add society', icon: 'add-circle-outline', href: '/partner/add-society' },
+      { key: 'partner-visits', area: 'visits', label: 'Partner visits', icon: 'map-outline', href: '/partner/partner-visits' },
       { key: 'applications', area: 'applications', label: 'Applications', icon: 'document-text-outline', href: '/partner/applications', badge: 'pendingRegistrations' },
       { key: 'societies', area: 'societies', label: 'Societies', icon: 'business-outline', href: '/partner/societies' },
     ],

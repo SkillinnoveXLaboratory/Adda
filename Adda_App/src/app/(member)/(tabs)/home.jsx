@@ -12,13 +12,15 @@ import { formatDate, greeting, money, periodLabel, timeRange } from '../../../li
 import { colors, shadow } from '../../../theme';
 
 export default function Home() {
-  const { user } = useAuth();
+  const { user, activeMembership } = useAuth();
   const home = useApi('/resident/home');
   const d = home.data;
+  // Header = the member's own society (logo + name); from the profile at once, then the fresh copy from /resident/home.
+  const society = d?.society || activeMembership?.society || null;
   const firstName = (user?.name || 'Resident').split(' ')[0];
 
   return (
-    <Screen padded={false} statusBar="light" refreshing={home.refreshing} onRefresh={home.refresh} contentStyle={{ paddingBottom: 24 }} header={<BrandHeader unread={d?.unreadNotifications || 0} />}>
+    <Screen padded={false} statusBar="light" refreshing={home.refreshing} onRefresh={home.refresh} contentStyle={{ paddingBottom: 24 }} header={<BrandHeader unread={d?.unreadNotifications || 0} society={society} />}>
       <View style={styles.body}>
         <View style={styles.greet}>
           <View style={{ flex: 1, minWidth: 0 }}>

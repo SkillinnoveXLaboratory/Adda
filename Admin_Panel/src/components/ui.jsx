@@ -102,7 +102,7 @@ const TONES = {
   neutral: 'bg-gray-100 text-gray-500 ring-gray-200',
 };
 const STATUS_TONE = {
-  approved: 'success', active: 'success', paid: 'success', confirmed: 'success', resolved: 'success', completed: 'success', captured: 'success', published: 'success', recorded: 'success', done: 'success', credit: 'success', open_poll: 'success',
+  approved: 'success', visited: 'success', active: 'success', paid: 'success', confirmed: 'success', resolved: 'success', completed: 'success', captured: 'success', published: 'success', recorded: 'success', done: 'success', credit: 'success', open_poll: 'success',
   pending: 'warning', submitted: 'warning', requested: 'warning', unpaid: 'warning', pending_setup: 'warning', open: 'warning', created: 'warning', authorized: 'warning',
   under_review: 'info', assigned: 'info', in_progress: 'info', scheduled: 'info', accepted: 'info', partially_paid: 'info', refund_pending: 'info',
   rejected: 'danger', overdue: 'danger', suspended: 'danger', disabled: 'danger', failed: 'danger', removed: 'danger', voided: 'danger', reversed: 'danger', hidden: 'danger', debit: 'danger', urgent: 'danger', high: 'warning', refunded: 'neutral',

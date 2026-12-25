@@ -46,7 +46,7 @@ async function call(method, p, { token, body } = {}) {
   return json;
 }
 
-const SCREENS = ['add-society', 'add-society/new', 'dashboard', 'my-earnings', 'security', 'applications', 'societies', 'members', 'accounts', 'vendors', 'vendors/new', 'service-bookings', 'orders', 'earnings', 'listings', 'ads', 'reports', 'payments', 'audit', 'categories', 'announcements', 'announcements/new', 'banners', 'banners/new', 'settings'];
+const SCREENS = ['account', 'visits', 'visit/new', 'partner-visits', 'partner-visits/new', 'add-society', 'add-society/new', 'dashboard', 'my-earnings', 'security', 'applications', 'societies', 'members', 'accounts', 'vendors', 'vendors/new', 'service-bookings', 'orders', 'earnings', 'listings', 'ads', 'reports', 'payments', 'audit', 'categories', 'announcements', 'announcements/new', 'banners', 'banners/new', 'settings'];
 // List screen → testID prefix of its first card (opens the detail), when the list has rows.
 const DETAILS = { applications: 'partner-app-', societies: 'partner-society-', members: 'partner-member-' };
 
@@ -172,11 +172,114 @@ async function addSociety(page, w, dir, OT) {
   }
 }
 
+/**
+ * Partner visits through the UI (skills/partner-visits): the owner assigns a visit ≈300 m from the browser's GPS →
+ * home shows "1 visit to do" → My visits → open → "Use my current location" → distance hint → outcome required →
+ * "Not interested" + note → Mark visited → report shown. Then "Log a visit" for an unplanned society.
+ */
+async function visitsFlow(page, w, dir, OT, full) {
+  const name = `UI Reed Rose ${w} ${RUN}`;
+  try {
+    const v = await call('POST', '/platform/visits', { token: OT, body: { partnerId: full.id, societyName: name, address: 'Baner Road, Pune', location: { lat: 18.5717, lng: 73.7868, label: 'Reed Rose gate' }, instructions: 'Meet the secretary', dueDate: '2030-01-01' } });
+    await go(page, '/partner');
+    ok(w, 'visits', /1 visit to do/.test(await page.getByTestId('partner-home-visits').innerText()), 'home shows "1 visit to do"');
+    await page.getByTestId('partner-home-my-visits').click();
+    await page.getByTestId(`visit-card-${v._id}`).waitFor({ timeout: 10000 });
+    await check(page, w, 'visits-list', dir);
+    await page.getByTestId(`visit-card-${v._id}`).click();
+    await page.getByTestId('visit-detail').waitFor({ timeout: 10000 });
+    await page.getByTestId('visit-mark').click();
+    await page.waitForTimeout(500);
+    ok(w, 'visits', /Tap “Use my current location”/.test(await page.innerText('body')) && /Choose what happened/.test(await page.innerText('body')), 'Mark visited without location / outcome → errors in place');
+    await page.getByTestId('visit-locate').click();
+    await page.getByText(/from the planned spot/).first().waitFor({ timeout: 15000 });
+    ok(w, 'visits', /You are 3\d\d m from the planned spot/.test(await page.innerText('body')), 'shows the distance to the planned spot (≈300 m)');
+    await page.getByTestId('visit-outcome-not_interested').click();
+    await page.getByTestId('visit-note').fill('He don’t have interest');
+    await check(page, w, 'visit-report', dir);
+    await page.getByTestId('visit-mark').click();
+    await page.getByText('Your report').waitFor({ timeout: 15000 });
+    await check(page, w, 'visit-done', dir);
+    const saved = (await call('GET', `/platform/visits?q=${encodeURIComponent(name)}`, { token: OT })).items?.[0];
+    ok(w, 'visits', saved?.status === 'visited' && saved.outcome === 'not_interested' && saved.note === 'He don’t have interest' && Math.abs(saved.distanceM - 300) < 20 && saved.visitLocation?.lat === 18.569, 'saved: visited, outcome, note, GPS spot, ≈300 m');
+
+    await go(page, '/partner/visit/new');
+    await page.getByTestId('visit-save').click();
+    await page.waitForTimeout(400);
+    ok(w, 'visits', /at least 2 characters/.test(await page.innerText('body')), 'Log a visit: empty form → errors');
+    await page.getByTestId('visit-society').fill(`UI Green Park ${w} ${RUN}`);
+    await page.getByTestId('visit-locate').click();
+    await page.getByText('Update my location').waitFor({ timeout: 15000 });
+    await page.getByTestId('visit-outcome-follow_up').click();
+    await page.getByTestId('visit-save').click();
+    await page.waitForURL((u) => new URL(u).pathname === '/partner/visits', { timeout: 15000 });
+    const own = (await call('GET', `/platform/visits?q=${encodeURIComponent(`UI Green Park ${w}`)}`, { token: OT })).items?.[0];
+    ok(w, 'visits', own?.source === 'self' && own.outcome === 'follow_up' && own.visitLocation, 'Log a visit saves an unplanned visit with the GPS spot');
+    await go(page, '/partner/partner-visits');
+    ok(w, 'visits', (await page.getByTestId(`visit-card-${v._id}`).isVisible().catch(() => false)), 'Partner visits (oversight) lists it');
+    await check(page, w, 'partner-visits-list', dir);
+  } catch (e) {
+    fail(w, 'visits', String(e.message).split('\n')[0].slice(0, 200));
+    await check(page, w, 'visits-failed', dir).catch(() => {});
+  }
+}
+
+/** Society payout KYC (skills/society-payouts): partner with societies.manage enters PAN / Aadhaar / bank / documents. */
+async function societyPayoutFlow(page, w, dir, OT) {
+  try {
+    const reg = await call('POST', '/public/society-registrations', { body: { societyName: `UI Payout Park ${w} ${RUN}`, addressLine: 'Baner Road', city: 'Pune', state: 'Maharashtra', pincode: '411045', phone: '2025556789', email: `pay.${w}.${RUN}@example.com`, representative: { name: 'Meera Joshi', phone: rnd(), email: `pay.sec.${w}.${RUN}@example.com` }, documents: [], submit: true } });
+    const regs = await call('GET', `/platform/society-registrations?q=${reg.referenceCode}`, { token: OT });
+    const sid = (await call('POST', `/platform/society-registrations/${regs.items[0]._id}/approve`, { token: OT, body: {} })).society._id;
+    await go(page, `/partner/societies/${sid}`);
+    const card = page.getByTestId('partner-society-payout');
+    await card.waitFor({ timeout: 10000 });
+    ok(w, 'society payout', /KYC not added/.test(await card.innerText()) && /0% commission/.test(await card.innerText()), 'society shows the payout card: KYC not added, 0% commission');
+    await page.getByTestId('partner-society-payout-edit').click();
+    await page.getByTestId('partner-society-kyc').waitFor({ timeout: 10000 });
+    await page.getByTestId('partner-society-kyc-save').click();
+    await page.waitForTimeout(400);
+    ok(w, 'society payout', /Enter the society’s PAN/.test(await page.innerText('body')) && /Upload the society pan card/.test(await page.innerText('body')), 'empty form → errors in place');
+    const t = (id) => page.getByTestId(`partner-society-kyc-${id}`);
+    await t('pan').fill(`AACTU${String(Date.now()).slice(-4)}R`);
+    await t('aadhaar').fill('234567890124');
+    await t('holder').fill(`UI Payout Park ${w} CHS`);
+    await t('account').fill('500200123456');
+    await t('account-confirm').fill('500200123456');
+    await t('ifsc').fill('HDFC0001234');
+    await t('contactName').fill('Meera Joshi');
+    await t('contactPhone').fill('9822012346');
+    await t('contactEmail').fill('treasurer@example.com');
+    for (const k of ['panPhoto', 'aadhaarFront', 'aadhaarBack']) {
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 8000 }), t(`doc-${k}-choose`).click()]);
+      await chooser.setFiles({ name: `${k}.png`, mimeType: 'image/png', buffer: PNG });
+      await t(`doc-${k}`).getByText(/uploaded|\.png/i).waitFor({ timeout: 10000 });
+    }
+    await check(page, w, 'society-payout-form', dir);
+    await t('save').click();
+    await page.waitForURL((u) => new URL(u).pathname === `/partner/societies/${sid}`, { timeout: 15000 });
+    await card.waitFor({ timeout: 10000 });
+    await page.waitForTimeout(800);
+    ok(w, 'society payout', /KYC saved/.test(await card.innerText()) && /••••••3456 · HDFC0001234/.test(await card.innerText()), 'saved → card shows KYC saved + masked bank account');
+    await check(page, w, 'society-payout-card', dir);
+    const k = await call('GET', `/platform/societies/${sid}/payout-kyc`, { token: OT });
+    ok(w, 'society payout', k.kyc.status === 'submitted' && k.kyc.documents.panPhoto && k.kyc.contactPhone === '9822012346' && k.canSync === true, 'server has the KYC; only the owner can create the Cashfree account');
+  } catch (e) {
+    fail(w, 'society payout', String(e.message).split('\n')[0].slice(0, 200));
+    await check(page, w, 'society-payout-failed', dir).catch(() => {});
+  }
+}
+
 async function viewChecks(page, w, dir, view, errs) {
   await signIn(page, view.email);
   const tiles = await page.locator('[data-testid^="partner-tile-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
-  ok(w, 'view home', tiles.sort().join() === ['partner-tile-banners', 'partner-tile-listings', 'partner-tile-my-earnings', 'partner-tile-security', 'partner-tile-vendors'].join(), `view partner tiles = ${tiles.join(', ')}`);
+  ok(w, 'view home', tiles.sort().join() === ['partner-tile-banners', 'partner-tile-listings', 'partner-tile-my-earnings', 'partner-tile-my-visits', 'partner-tile-security', 'partner-tile-vendors'].join(), `view partner tiles = ${tiles.join(', ')}`);
   await check(page, w, 'view-home', dir);
+  const vtabs = await page.locator('[data-testid^="tab-"]').evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.getAttribute('data-testid')));
+  ok(w, 'view tabs', vtabs.join() === 'tab-index,tab-visits,tab-my-earnings,tab-account', `no Dashboard tab without dashboard.view (${vtabs.join(', ')})`);
+  await go(page, '/partner/partner-visits');
+  ok(w, 'view partner-visits', /No access/.test(await page.innerText('body')), 'Partner visits without visits.view → "No access"');
+  await go(page, '/partner/visits');
+  ok(w, 'view my-visits', (await page.getByTestId('partner-visits').isVisible().catch(() => false)) && (await page.getByTestId('visit-log').isVisible().catch(() => false)), 'every partner has My visits + "Log a visit"');
   await go(page, '/partner/audit');
   ok(w, 'view audit', /No access/.test(await page.innerText('body')), 'area without permission shows "No access"');
   await go(page, '/partner/vendors');
@@ -199,7 +302,7 @@ async function main() {
   const all = catalogue.flatMap((c) => (c.viewOnly ? [`${c.area}.view`] : [`${c.area}.view`, `${c.area}.manage`]));
   const full = { email: `partner.full.${RUN}@nivasa.local`, permissions: all };
   const view = { email: `partner.view.${RUN}@nivasa.local`, permissions: ['vendors.view', 'listings.view', 'banners.view'] };
-  for (const p of [full, view]) await call('POST', '/platform/subadmins', { token: OT, body: { name: p === full ? 'Audit Partner' : 'View Partner', email: p.email, password: PASSWORD, permissions: p.permissions } });
+  for (const p of [full, view]) p.id = (await call('POST', '/platform/subadmins', { token: OT, body: { name: p === full ? 'Audit Partner' : 'View Partner', email: p.email, password: PASSWORD, permissions: p.permissions } }))?._id;
 
   const srv = await serve();
   const browser = await chromium.launch();
@@ -218,6 +321,13 @@ async function main() {
 
       await signIn(page, full.email);
       ok(w, 'home', (await page.locator('[data-testid^="partner-tile-"]').count()) >= 20, 'full partner sees every area tile');
+      const tabsShown = await page.locator('[data-testid^="tab-"]').evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.getAttribute('data-testid')));
+      ok(w, 'tabs', tabsShown.join() === 'tab-index,tab-visits,tab-dashboard,tab-my-earnings,tab-account', `bottom bar = ${tabsShown.join(', ')}`);
+      await page.getByTestId('tab-account').click();
+      await page.getByTestId('partner-account').waitFor({ timeout: 8000 });
+      ok(w, 'tabs', true, 'Account tab opens');
+      await page.getByTestId('tab-index').click();
+      await page.getByTestId('partner-home').waitFor({ timeout: 8000 });
       await check(page, w, 'home', dir);
       for (const s of SCREENS) {
         await go(page, `/partner/${s}`);
@@ -241,6 +351,8 @@ async function main() {
         await check(page, w, 'vendors-detail', dir);
       } else fail(w, 'vendor detail', 'no approved vendor to open (run ui-audit first to seed)');
       await addSociety(page, w, dir, OT);
+      await visitsFlow(page, w, dir, OT, full);
+      await societyPayoutFlow(page, w, dir, OT);
       for (const e of errs.splice(0)) fail(w, 'full partner', `page error: ${e}`);
 
       // The view-only partner, in a fresh browser (web sessions live in sessionStorage).

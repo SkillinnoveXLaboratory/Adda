@@ -32,6 +32,30 @@ export async function currentPosition() {
   }
 }
 
+/**
+ * Precise position for a partner visit report (skills/partner-visits): { lat, lng, accuracyM }. A visit is saved
+ * with where the partner stands, so the messages never suggest searching an address instead.
+ */
+export async function currentFix() {
+  let perm;
+  try {
+    perm = await Location.requestForegroundPermissionsAsync();
+  } catch {
+    throw new Error('Location is not available on this device, so the visit can’t be saved from here.');
+  }
+  if (perm.status !== 'granted') throw new Error('Location permission was not given. Allow location for NIVASA in your phone settings — a visit is saved with the place you are at.');
+  try {
+    const pos = await Promise.race([
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 20000)),
+    ]);
+    const acc = Number(pos.coords.accuracy);
+    return { lat: round6(pos.coords.latitude), lng: round6(pos.coords.longitude), accuracyM: Number.isFinite(acc) && acc >= 0 ? Math.round(acc) : undefined };
+  } catch {
+    throw new Error('Could not get your location. Turn on location (GPS), step outside if you can, and try again.');
+  }
+}
+
 /** Address search through the server proxy (never OpenStreetMap directly). → [{label,lat,lng}] */
 export async function searchPlaces(q) {
   const r = await api('/public/geocode', { auth: false, query: { q } });

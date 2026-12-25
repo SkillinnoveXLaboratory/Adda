@@ -181,6 +181,41 @@ try {
   check('sub-admin with banners.view lists banners', (await call('GET', '/platform/banners', { token: ST })).status === 200);
   check('…but can’t add, change or delete (403)', [await call('POST', '/platform/banners', { token: ST, body: { audience: 'member', imageId: img.body?._id } }), await call('PATCH', `/platform/banners/${b2.body?._id}`, { token: ST, body: { active: false } }), await call('DELETE', `/platform/banners/${b2.body?._id}`, { token: ST })].every((r) => r.status === 403));
   check('member token can’t manage banners', [401, 403].includes((await call('GET', '/platform/banners', { token: M })).status));
+  // Video banners (MP4 / WebM): banner uploads only; the app gets them only when it asks with ?media=video.
+  const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom'), Buffer.alloc(0x400, 1)]);
+  const vform = (buf, type, name, purpose) => {
+    const form = new FormData();
+    if (purpose) form.append('purpose', purpose);
+    form.append('file', new Blob([buf], { type }), name);
+    return form;
+  };
+  const vid = await call('POST', '/platform/banners/uploads', { token: T, form: vform(MP4, 'video/mp4', 'x.mp4') });
+  check('owner uploads an MP4 banner video → 201 video/mp4', vid.status === 201 && vid.body?.mimeType === 'video/mp4', vid.body);
+  const webm = await call('POST', '/platform/banners/uploads', { token: T, form: vform(Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(64, 2)]), 'video/webm', 'x.webm') });
+  check('…and a WebM video → 201', webm.status === 201 && webm.body?.mimeType === 'video/webm', webm.body);
+  check('video refused for other uploads (KYC) → 400', (await call('POST', '/uploads', { token: vLogin.token, form: vform(MP4, 'video/mp4', 'x.mp4', 'kyc') })).status === 400);
+  const big = await call('POST', '/platform/banners/uploads', { token: T, form: vform(Buffer.concat([PNG, Buffer.alloc(6 * 1024 * 1024)]), 'image/png', 'big.png') });
+  check('banner image over 5 MB → 400', big.status === 400, big.body);
+  const bvid = await call('POST', '/platform/banners', { token: T, body: { audience: 'member', imageId: vid.body?._id, title: `Video ${RUN}` } });
+  check('owner adds a video banner → mediaType video + videoUrl', bvid.status === 201 && bvid.body?.mediaType === 'video' && !!bvid.body.videoUrl && bvid.body.imageUrl === null, bvid.body);
+  const legacyApp = await call('GET', '/banners', { token: M });
+  check('older app (no ?media=video) never gets the video', legacyApp.status === 200 && !legacyApp.body.items.some((x) => x._id === bvid.body?._id), legacyApp.body);
+  const newApp = await call('GET', '/banners?media=video', { token: M });
+  const vItem = newApp.body?.items?.find((x) => x._id === bvid.body?._id);
+  check('new app (?media=video) gets it with a playable URL', vItem?.mediaType === 'video' && !!vItem.videoUrl, newApp.body);
+  // Fetch from the server under test (PUBLIC_API_BASE_URL in .env may name the live domain).
+  const vUrl = vItem?.videoUrl && vItem.videoUrl.replace(/^.*?\/media\//, `${BASE.replace(/\/$/, '')}/media/`);
+  if (vUrl) {
+    const full = await fetch(vUrl);
+    check('video URL serves video/mp4 with Accept-Ranges', full.status === 200 && full.headers.get('content-type')?.startsWith('video/mp4') && full.headers.get('accept-ranges') === 'bytes', [...full.headers]);
+    const part = await fetch(vUrl, { headers: { Range: 'bytes=0-99' } });
+    const partLen = (await part.arrayBuffer()).byteLength;
+    check('Range request → 206 with Content-Range (iPhone playback)', part.status === 206 && partLen === 100 && part.headers.get('content-range') === `bytes 0-99/${MP4.length}`, [part.status, partLen, part.headers.get('content-range')]);
+    const tail = await fetch(vUrl, { headers: { Range: 'bytes=-10' } });
+    check('suffix Range (last 10 bytes) → 206', tail.status === 206 && (await tail.arrayBuffer()).byteLength === 10);
+    check('Range past the end → 416', (await fetch(vUrl, { headers: { Range: `bytes=${MP4.length + 10}-` } })).status === 416);
+  }
+  await call('DELETE', `/platform/banners/${bvid.body?._id}`, { token: T });
   check('owner deletes a banner', (await call('DELETE', `/platform/banners/${b2.body?._id}`, { token: T })).status === 200 && !(await call('GET', '/banners', { token: M })).body?.items?.some((x) => x._id === b2.body?._id));
 
   // ================================================================ delivery partners

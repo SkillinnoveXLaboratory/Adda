@@ -1,13 +1,13 @@
 import { StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { EmptyState, Hero, IconButton, Screen, SectionTitle, T } from '../../../components/ui';
-import { GridTile, TileGrid } from '../../../components/Tiles';
-import { useAuth } from '../../../context/auth';
-import { useApi } from '../../../hooks/useApi';
-import { confirm } from '../../../lib/dialog';
-import { visiblePartnerSections } from '../../../lib/partner';
-import { colors } from '../../../theme';
+import { Button, EmptyState, Hero, IconButton, Screen, SectionTitle, T } from '../../../../components/ui';
+import { GridTile, TileGrid } from '../../../../components/Tiles';
+import { useAuth } from '../../../../context/auth';
+import { useApi } from '../../../../hooks/useApi';
+import { confirm } from '../../../../lib/dialog';
+import { visiblePartnerSections } from '../../../../lib/partner';
+import { colors } from '../../../../theme';
 
 const TONES = ['blue', 'green', 'amber', 'purple', 'rose', 'slate'];
 
@@ -45,6 +45,23 @@ export default function PartnerHome() {
             {areaCount ? `You can open ${areaCount} area${areaCount === 1 ? '' : 's'}. Pull down to refresh if the platform owner changed your access.` : 'The platform owner hasn’t given you any areas yet. Pull down to refresh after they do.'}
           </T>
         </View>
+        <View style={styles.visits} testID="partner-home-visits">
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Ionicons name="walk-outline" size={20} color={colors.goldDark} />
+            <View style={{ flex: 1 }}>
+              <T weight="bold" size={14} color={colors.navy}>
+                Society visits
+              </T>
+              <T size={12} color={colors.muted}>
+                {counts.myOpenVisits ? `${counts.myOpenVisits} visit${counts.myOpenVisits === 1 ? '' : 's'} to do` : 'Visiting a society? Save it with your location and a note.'}
+              </T>
+            </View>
+          </View>
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <Button title="Log a visit" icon="add-circle-outline" small style={{ flex: 1 }} onPress={() => router.push('/partner/visit/new')} testID="partner-home-log-visit" />
+            <Button title={counts.myOpenVisits ? `To visit (${counts.myOpenVisits})` : 'My visits'} icon="list-outline" variant="alt" small style={{ flex: 1 }} onPress={() => router.push('/partner/visits')} testID="partner-home-my-visits" />
+          </View>
+        </View>
         {sections.map((s) => (
           <View key={s.title} style={{ gap: 4 }}>
             <SectionTitle title={s.title} />
@@ -64,5 +81,6 @@ export default function PartnerHome() {
 
 const styles = StyleSheet.create({
   body: { padding: 16, gap: 14 },
+  visits: { gap: 12, backgroundColor: colors.white, borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 12 },
   access: { flexDirection: 'row', gap: 10, alignItems: 'center', backgroundColor: colors.white, borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 12 },
 });

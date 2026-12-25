@@ -22,7 +22,7 @@ const plural = (n, word) => `${n || 0} ${word}${n === 1 ? '' : 's'}`;
 export default function PartnerMyEarnings() {
   const q = useApi('/platform/my-earnings');
   return (
-    <PartnerScreen title="My earnings" refreshing={q.refreshing} onRefresh={q.refresh}>
+    <PartnerScreen tab title="My earnings" refreshing={q.refreshing} onRefresh={q.refresh}>
       {q.loading && !q.data ? <LoadingList rows={4} card={90} /> : null}
       {q.error && !q.data ? <ErrorState error={q.error} onRetry={q.reload} /> : null}
       {q.data ? <Body d={q.data} onChanged={q.reload} /> : null}

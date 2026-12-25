@@ -10,6 +10,8 @@ import { useApi } from '../../../../hooks/useApi';
 import { absoluteUrl, api } from '../../../../lib/api';
 import { formatDate, money, timeAgo, titleCase } from '../../../../lib/format';
 import { isValidEmail, isValidPhone, normalizePhone, phoneInput, PHONE_INPUT_MAX } from '../../../../lib/validation';
+import { lineOfBusinessLabel } from '../../../../lib/cashfree';
+import { SOCIETY_KYC_STATUS, SOCIETY_PAYOUT_STATUS } from '../../../../lib/societyPayout';
 import { colors } from '../../../../theme';
 
 /** Same roles / wording as Master Admin (Admin_Panel/src/lib/roles.js). */
@@ -156,6 +158,7 @@ export default function PartnerSociety() {
             )}
           </PCard>
 
+          <SocietyPayoutCard societyId={id} manage={manage && s.status === 'active'} />
           <PaymentsConfig key={`${s._id}-${s.payments?.verifiedAt || ''}`} society={s} onSaved={q.reload} readOnly={!manage} />
           <JoiningBonusConfig society={s} onSaved={q.reload} readOnly={!manage} />
 
@@ -249,6 +252,53 @@ function Metric({ icon, label, value, footer }) {
         {footer}
       </T>
     </View>
+  );
+}
+
+/**
+ * Society payout account (skills/society-payouts): the society's own Cashfree vendor, entered here with
+ * societies.manage (Payout KYC screen). Member payments then settle straight to its bank with no commission.
+ */
+function SocietyPayoutCard({ societyId, manage }) {
+  const q = useApi(`/platform/societies/${societyId}/payout-kyc`);
+  const d = q.data;
+  if (!d) return q.error ? <ErrorState error={q.error} onRetry={q.reload} /> : null;
+  const k = d.kyc;
+  const po = d.payout;
+  const [pl, pt] = SOCIETY_PAYOUT_STATUS[po.status] || [titleCase(po.status || ''), 'neutral'];
+  const [kl, kt] = SOCIETY_KYC_STATUS[k.status] || SOCIETY_KYC_STATUS.not_submitted;
+  const none = k.status === 'not_submitted';
+  return (
+    <PCard testID="partner-society-payout">
+      <T weight="bold" size={14} color={colors.navy}>
+        Society payout account
+      </T>
+      <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+        <Badge tone={pt} label={pl} />
+        <Badge tone={kt} label={kl} />
+        <Badge tone="success" label="0% commission" />
+      </View>
+      {none ? (
+        <T size={12} color={colors.muted} style={{ lineHeight: 18 }}>
+          Add the society’s PAN, the signatory’s Aadhaar, the society bank account and business details. Once Cashfree verifies them, members’ maintenance and facility payments go straight to the society’s bank.
+        </T>
+      ) : (
+        <>
+          <KeyValue label="Registered name" value={k.legalName} />
+          <KeyValue label="Line of business" value={lineOfBusinessLabel(k.lineOfBusiness)} />
+          <KeyValue label="PAN" value={k.pan} />
+          <KeyValue label="Bank account" value={`${k.bankAccount} · ${k.bankIfsc}`} />
+          <KeyValue label="Contact" value={[k.contactName, k.contactPhone].filter(Boolean).join(' · ')} />
+          {po.message ? <KeyValue label="Cashfree says" value={po.message} /> : null}
+          <KeyValue label="Members pay to" value={d.payments.onlineEnabled ? (d.payments.settlementMode === 'cashfree_split' ? d.payments.linkedAccountId : modeLabel(d.payments.settlementMode)) : 'Online payment off'} />
+        </>
+      )}
+      {!po.available ? <Hint tone="amber" icon="warning-outline">Cashfree is not configured on the server yet.</Hint> : null}
+      {manage ? <Button small variant="outline" icon={none ? 'add-circle-outline' : 'create-outline'} title={none ? 'Add payout KYC' : 'Edit payout KYC'} onPress={() => router.push(`/partner/societies/payout?id=${societyId}`)} style={{ minHeight: 44, alignSelf: 'flex-start' }} testID="partner-society-payout-edit" /> : null}
+      <T size={11.5} color={colors.muted} style={{ lineHeight: 17 }}>
+        The platform owner creates the Cashfree account from these details. When it turns active, online collection switches to it automatically.
+      </T>
+    </PCard>
   );
 }
 

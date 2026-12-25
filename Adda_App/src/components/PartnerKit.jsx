@@ -3,7 +3,7 @@ import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View } fr
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Chips, DetailHeader, EmptyState, ErrorState, Field, KeyValue, LoadingList, Screen, SearchBar, T } from './ui';
+import { Button, Chips, DetailHeader, Hero, EmptyState, ErrorState, Field, KeyValue, LoadingList, Screen, SearchBar, T } from './ui';
 import { useAuth } from '../context/auth';
 import { useToast } from '../context/toast';
 import { useAction } from '../hooks/useApi';
@@ -19,12 +19,12 @@ import { colors } from '../theme';
  *  - runs writes through usePartnerAction (toast, 403 → refresh permissions, error kept on screen).
  */
 
-/** Screen with a back header. Without `<area>.view` (or for non-partners) it shows "No access". */
-export function PartnerScreen({ area, title, fallback = '/partner', right, children, footer, refreshing, onRefresh }) {
+/** Screen with a back header (`tab`: a bottom-tab screen — title bar without back). Without `<area>.view` (or for non-partners) it shows "No access". */
+export function PartnerScreen({ area, title, fallback = '/partner', right, children, footer, refreshing, onRefresh, tab = false }) {
   const { isPartner, canView } = useAuth();
   const allowed = isPartner && (!area || canView(area));
   return (
-    <Screen header={<DetailHeader title={title} fallback={fallback} right={allowed ? right : null} />} footer={allowed ? footer : null} refreshing={allowed ? refreshing : undefined} onRefresh={allowed ? onRefresh : undefined}>
+    <Screen header={tab ? <Hero title={title} right={allowed ? right : null} /> : <DetailHeader title={title} fallback={fallback} right={allowed ? right : null} />} footer={allowed ? footer : null} refreshing={allowed ? refreshing : undefined} onRefresh={allowed ? onRefresh : undefined}>
       {allowed ? children : <NoAccess />}
     </Screen>
   );

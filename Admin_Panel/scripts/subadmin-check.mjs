@@ -7,6 +7,7 @@
  *  3. Permission matrix: for every area, a sub-admin with only `area.view` can read that area and nothing else,
  *     can't use its write route; with `area.manage` the write route passes the guard.
  *  6. Add society (onboarding): property details + layout plan, sent for approval; a Partner can't approve their own.
+ *  7. Partner visits: assign (visits.manage), partner marks visited with GPS + outcome + note, logs own visits, owner sees all.
  *  5. Partner app sign-in (POST /auth/partner/login) and banner size (PUT /platform/banners/display/:audience).
  *  4. Badges filtered, society workspace read vs write, changes apply without re-login, disable revokes the
  *     session, password reset, sub-admins protected from the Accounts page, audit trail.
@@ -65,13 +66,15 @@ head('1. Every platform route has a permission guard (Backend/server.js)');
 const serverFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../Backend/server.js');
 const src = fs.readFileSync(serverFile, 'utf8');
 const routeLines = src.split('\n').filter((l) => /^platformRouter\.(get|post|put|patch|delete)\(/.test(l));
-const unguarded = routeLines.filter((l) => !/requirePlatformPerm\(|requireOwner|requireSubAdmin/.test(l) && !l.startsWith("platformRouter.get('/overview', "));
+const unguarded = routeLines.filter((l) => !/requirePlatformPerm\(|requireOwner|requireSubAdmin|requirePartner/.test(l) && !l.startsWith("platformRouter.get('/overview', "));
 ok(`${routeLines.length} platform routes found`, routeLines.length >= 50, routeLines.length);
-ok('no platform route without requirePlatformPerm / requireOwner / requireSubAdmin', unguarded.length === 0, unguarded.join('\n'));
+ok('no platform route without requirePlatformPerm / requireOwner / requireSubAdmin / requirePartner', unguarded.length === 0, unguarded.join('\n'));
 const ownerOnly = routeLines.filter((l) => /'\/(subadmin-payouts[^']*|vendors\/:id\/(pricing|payout|payout-details|subadmin-share))'/.test(l));
 ok('rates, Cashfree payout, sub-admin share and payouts are owner-only routes', ownerOnly.length === 6 && ownerOnly.every((l) => l.includes('requireOwner')), ownerOnly);
 const wallet = routeLines.filter((l) => l.includes("'/my-earnings"));
 ok('sub-admin wallet routes are sub-admin only', wallet.length === 2 && wallet.every((l) => l.includes('requireSubAdmin')), wallet);
+const myVisits = routeLines.filter((l) => l.includes("'/my-visits"));
+ok('My visits routes are partner only (requirePartner)', myVisits.length === 4 && myVisits.every((l) => l.includes('requirePartner')), myVisits);
 ok('workspace (/societies/:sid/manage) checks permission in loadPlatformSociety', /async function loadPlatformSociety[\s\S]{0,400}platformAllows\(req\.user, write \? 'societies\.manage' : 'societies\.view'\)/.test(src));
 ok('sub-admin management routes are owner-only', routeLines.filter((l) => l.includes("'/subadmins")).every((l) => l.includes('requireOwner')) && routeLines.some((l) => l.includes("'/subadmins")));
 
@@ -97,6 +100,7 @@ const AREAS = {
   settings: { read: ['GET', '/platform/settings'], write: ['PUT', '/platform/settings/support.email', {}] },
   banners: { read: ['GET', '/platform/banners'], write: ['POST', '/platform/banners', {}] },
   onboarding: { read: ['GET', '/platform/my-society-registrations'], write: ['POST', '/platform/society-registrations', {}] },
+  visits: { read: ['GET', '/platform/visits'], write: ['POST', '/platform/visits', {}] },
 };
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 async function upload(token, p) {
@@ -262,9 +266,16 @@ async function main() {
   const bd = await call('PUT', '/platform/banners/display/member', { token: OT, body: { shape: 'wide', fullWidth: true } });
   ok('owner sets member banner size wide + full width → 200 (3:1)', bd.status === 200 && bd.json?.shape === 'wide' && bd.json?.aspectRatio === 3 && bd.json?.fullWidth === true, bd);
   const bl = await call('GET', '/platform/banners', { token: OT });
-  ok('GET /platform/banners returns display + shapes', bl.json?.display?.member?.shape === 'wide' && bl.json?.display?.vendor?.shape === 'standard' && bl.json?.shapes?.length === 4, bl.json?.display);
+  ok('GET /platform/banners returns display + shapes', bl.json?.display?.member?.shape === 'wide' && bl.json?.display?.vendor?.shape === 'standard' && bl.json?.shapes?.length === 5 && bl.json.shapes.at(-1)?.key === 'custom', bl.json?.display);
   ok('unknown shape → 400', (await call('PUT', '/platform/banners/display/member', { token: OT, body: { shape: 'huge', fullWidth: false } })).status === 400);
   ok('unknown audience → 400/404', [400, 404].includes((await call('PUT', '/platform/banners/display/everyone', { token: OT, body: { shape: 'wide', fullWidth: false } })).status));
+  const cu = await call('PUT', '/platform/banners/display/member', { token: OT, body: { shape: 'custom', width: 4, height: 1, fullWidth: false } });
+  ok('owner sets a custom size 4:1 → 200 (aspectRatio 4)', cu.status === 200 && cu.json?.shape === 'custom' && cu.json?.width === 4 && cu.json?.height === 1 && cu.json?.aspectRatio === 4, cu);
+  ok('custom size shows in GET /banners for the app', (await call('GET', '/platform/banners', { token: OT })).json?.display?.member?.aspectRatio === 4);
+  for (const [label, extra] of [['custom without width/height', {}], ['custom taller than square (1:2)', { width: 1, height: 2 }], ['custom wider than 5:1 (6:1)', { width: 6, height: 1 }], ['custom with fractions', { width: 2.5, height: 1 }], ['custom over 100', { width: 200, height: 100 }]])
+    ok(`${label} → 400`, (await call('PUT', '/platform/banners/display/member', { token: OT, body: { shape: 'custom', fullWidth: false, ...extra } })).status === 400);
+  const wh = await call('PUT', '/platform/banners/display/member', { token: OT, body: { shape: 'tall', width: 9, height: 1, fullWidth: false } });
+  ok('width/height ignored for a preset shape', wh.status === 200 && wh.json?.aspectRatio === 2 && wh.json?.width === undefined, wh);
   await call('PUT', '/platform/banners/display/member', { token: OT, body: { shape: 'standard', fullWidth: false } });
 
   head('6. Add society (onboarding) — sent for approval');
@@ -304,6 +315,68 @@ async function main() {
   const plotDet = r.status === 201 ? await call('GET', `/platform/society-registrations/${r.json._id}`, { token: OT }) : r;
   ok('plot layout: buildings / floors dropped, builder optional', r.status === 201 && plotDet.json?.propertyDetails?.propertyType === 'plot' && plotDet.json?.propertyDetails?.totalBuildings === undefined, plotDet.json?.propertyDetails || r);
   await call('POST', `/platform/society-registrations/${r.json?._id}/reject`, { token: OT, body: { reason: 'dry check' } });
+
+  head('7. Partner visits (assign → visited with GPS, own visits, owner sees all)');
+  const mkPartner = async (name, permissions) => {
+    const e = `${name.toLowerCase().replace(/\W+/g, '.')}.${RUN}@nivasa.local`;
+    const c = await call('POST', '/platform/subadmins', { token: OT, body: { name, email: e, password: PASSWORD, permissions } });
+    return { id: c.json?._id, token: (await login(e, PASSWORD)).json?.accessToken };
+  };
+  const field = await mkPartner('Visit Field', ['dashboard.view']);
+  const boss = await mkPartner('Visit Manager', ['visits.manage']);
+  ok('two partners created (field: no visits permission, manager: visits.manage)', field.id && field.token && boss.id && boss.token);
+  const PLAN = { lat: 18.5204, lng: 73.8567, label: 'Reed Rose Society, Pune' };
+  const NEAR = { lat: 18.5231, lng: 73.8567, label: 'Shivaji Nagar, Pune' }; // ≈ 300 m north
+  ok('partner without visits.view can’t see everyone’s visits → 403', denied(await call('GET', '/platform/visits', { token: field.token })));
+  const mine0 = await call('GET', '/platform/my-visits', { token: field.token });
+  ok('every partner has My visits (no permission needed) → 200', mine0.status === 200 && Array.isArray(mine0.json?.items), mine0);
+  const ownerMine = await call('GET', '/platform/my-visits', { token: OT });
+  ok('owner has no My visits → 403 SUB_ADMIN_ONLY', ownerMine.status === 403 && code(ownerMine) === 'SUB_ADMIN_ONLY', ownerMine);
+  const plist = await call('GET', '/platform/visits/partners', { token: OT });
+  ok('partner picker lists partners (not the owner)', plist.json?.items?.some((p) => p._id === field.id && p.active) && !plist.json.items.some((p) => p._id === ownerId), plist.json?.items?.length);
+  ok('assign: unknown society name too short → 400', (await call('POST', '/platform/visits', { token: OT, body: { partnerId: field.id, societyName: 'A' } })).status === 400);
+  ok('assign to someone who isn’t a partner (owner) → 400', (await call('POST', '/platform/visits', { token: OT, body: { partnerId: ownerId, societyName: 'Reed Rose' } })).status === 400);
+  ok('assign with a bad due date → 400', (await call('POST', '/platform/visits', { token: OT, body: { partnerId: field.id, societyName: 'Reed Rose', dueDate: '25-12-2026' } })).status === 400);
+  const v1 = await call('POST', '/platform/visits', { token: OT, body: { partnerId: field.id, societyName: `Reed Rose ${RUN}`, address: 'FC Road, Pune', location: PLAN, instructions: 'Meet the secretary', dueDate: '2026-12-31' } });
+  ok('owner assigns a visit → 201 assigned with planned spot', v1.status === 201 && v1.json?.status === 'assigned' && v1.json.source === 'assigned' && v1.json.partner?._id === field.id && v1.json.location?.lat === PLAN.lat && v1.json.assignedBy?._id === ownerId, v1);
+  ok('field partner sees a My visits badge (1 to do)', (await call('GET', '/platform/overview', { token: field.token })).json?.counts?.myOpenVisits === 1);
+  const todo = await call('GET', '/platform/my-visits?status=assigned', { token: field.token });
+  ok('…and the visit under To visit', todo.json?.items?.some((x) => x._id === v1.json?._id && x.instructions === 'Meet the secretary') && todo.json.counts?.assigned === 1, todo.json);
+  const one = await call('GET', `/platform/my-visits/${v1.json?._id}`, { token: field.token });
+  ok('partner opens their visit → 200; another partner → 404', one.status === 200 && one.json?.societyName?.startsWith('Reed Rose') && (await call('GET', `/platform/my-visits/${v1.json?._id}`, { token: boss.token })).status === 404, one);
+  ok('another partner can’t mark it visited → 404', (await call('POST', `/platform/my-visits/${v1.json?._id}/visit`, { token: boss.token, body: { location: NEAR, outcome: 'interested' } })).status === 404);
+  ok('visited without a location → 400', (await call('POST', `/platform/my-visits/${v1.json?._id}/visit`, { token: field.token, body: { outcome: 'interested' } })).status === 400);
+  ok('visited without an outcome → 400', (await call('POST', `/platform/my-visits/${v1.json?._id}/visit`, { token: field.token, body: { location: NEAR } })).status === 400);
+  ok('outcome "other" needs a note → 400', (await call('POST', `/platform/my-visits/${v1.json?._id}/visit`, { token: field.token, body: { location: NEAR, outcome: 'other' } })).status === 400);
+  ok('location out of range → 400', (await call('POST', `/platform/my-visits/${v1.json?._id}/visit`, { token: field.token, body: { location: { lat: 123, lng: 73 }, outcome: 'interested' } })).status === 400);
+  const done = await call('POST', `/platform/my-visits/${v1.json?._id}/visit`, { token: field.token, body: { location: NEAR, accuracyM: 14.6, outcome: 'not_interested', note: 'He don’t have interest' } });
+  ok('partner marks it visited with GPS + note → visited, ≈300 m from the plan', done.status === 200 && done.json?.status === 'visited' && done.json.visitLocation?.lat === NEAR.lat && done.json.accuracyM === 15 && Math.abs(done.json.distanceM - 300) < 15 && done.json.outcomeLabel === 'Not interested' && done.json.note === 'He don’t have interest' && done.json.visitedAt, done.json);
+  const again = await call('POST', `/platform/my-visits/${v1.json?._id}/visit`, { token: field.token, body: { location: NEAR, outcome: 'interested' } });
+  ok('second tap / second phone → 409 VISIT_CLOSED (recorded once)', again.status === 409 && code(again) === 'VISIT_CLOSED', again);
+  ok('a visited visit can’t be edited or cancelled → 409', (await call('PATCH', `/platform/visits/${v1.json?._id}`, { token: OT, body: { societyName: 'Changed' } })).status === 409 && (await call('POST', `/platform/visits/${v1.json?._id}/cancel`, { token: OT, body: {} })).status === 409);
+  ok('badge back to 0', (await call('GET', '/platform/overview', { token: field.token })).json?.counts?.myOpenVisits === 0);
+  ok('own visit needs a society name → 400', (await call('POST', '/platform/my-visits', { token: field.token, body: { location: NEAR, outcome: 'interested' } })).status === 400);
+  const ownVisit = await call('POST', '/platform/my-visits', { token: field.token, body: { societyName: `Green Park ${RUN}`, location: NEAR, outcome: 'follow_up', note: 'Call back Monday' } });
+  ok('partner logs a visit on the spot → 201 self, no distance', ownVisit.status === 201 && ownVisit.json?.source === 'self' && ownVisit.json.status === 'visited' && ownVisit.json.distanceM === null && ownVisit.json.assignedBy === null, ownVisit.json);
+  ok('unknown fields refused (strict) → 400', (await call('POST', '/platform/my-visits', { token: field.token, body: { societyName: 'Green Park', location: NEAR, outcome: 'interested', partner: boss.id } })).status === 400);
+  const v2 = await call('POST', '/platform/visits', { token: boss.token, body: { partnerId: field.id, societyName: `Lake View ${RUN}` } });
+  ok('partner with visits.manage assigns too → 201 (no planned spot needed)', v2.status === 201 && v2.json?.assignedBy?._id === boss.id && v2.json.location === null, v2);
+  const ed = await call('PATCH', `/platform/visits/${v2.json?._id}`, { token: boss.token, body: { dueDate: '2027-01-05', location: PLAN, instructions: 'Ask for the chairman' } });
+  ok('manager edits it (due date, spot, instructions) → 200', ed.status === 200 && ed.json?.dueDate === '2027-01-05' && ed.json.location?.lng === PLAN.lng, ed);
+  ok('edit with nothing → 400', (await call('PATCH', `/platform/visits/${v2.json?._id}`, { token: boss.token, body: {} })).status === 400);
+  const cx = await call('POST', `/platform/visits/${v2.json?._id}/cancel`, { token: boss.token, body: { reason: 'Society merged' } });
+  ok('manager cancels it → cancelled (kept, with reason)', cx.status === 200 && cx.json?.status === 'cancelled' && cx.json.cancelReason === 'Society merged', cx);
+  ok('partner can’t mark a cancelled visit → 409', (await call('POST', `/platform/my-visits/${v2.json?._id}/visit`, { token: field.token, body: { location: NEAR, outcome: 'interested' } })).status === 409);
+  ok('field partner can’t assign (no visits.manage) → 403', denied(await call('POST', '/platform/visits', { token: field.token, body: { partnerId: field.id, societyName: 'Self assign' } })));
+  const all = await call('GET', `/platform/visits?partner=${field.id}`, { token: OT });
+  ok('owner sees all of this partner’s visits with counts', all.json?.total === 3 && all.json.counts?.visited === 2 && all.json.counts?.cancelled === 1 && all.json.items.every((x) => x.partner?.name === 'Visit Field'), all.json?.counts);
+  const vis = await call('GET', `/platform/visits?partner=${field.id}&status=visited&q=reed`, { token: boss.token });
+  ok('filter by status + society name search', vis.json?.items?.length === 1 && vis.json.items[0].note === 'He don’t have interest', vis.json?.items?.length);
+  const aud = await call('GET', '/platform/audit-logs?limit=40', { token: OT });
+  ok('audited: assigned, completed, logged, updated, cancelled', ['platform.visit_assigned', 'platform.visit_completed', 'platform.visit_logged', 'platform.visit_updated', 'platform.visit_cancelled'].every((a) => aud.json?.items?.some((x) => x.action === a)), aud.json?.items?.map((x) => x.action).slice(0, 12));
+  await call('POST', `/platform/subadmins/${field.id}/status`, { token: OT, body: { status: 'disabled' } });
+  ok('can’t assign to a disabled partner → 400', (await call('POST', '/platform/visits', { token: OT, body: { partnerId: field.id, societyName: 'Disabled test' } })).status === 400);
+  await call('POST', `/platform/subadmins/${boss.id}/status`, { token: OT, body: { status: 'disabled' } });
 
   const dis = await call('POST', `/platform/subadmins/${sub._id}/status`, { token: OT, body: { status: 'disabled' } });
   ok('owner disables sub-admin → 200', dis.status === 200 && dis.json?.status === 'disabled', dis);
