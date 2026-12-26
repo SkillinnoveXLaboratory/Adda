@@ -12,6 +12,7 @@ import { useToast } from '../../components/Toast.jsx';
 import { useCounts } from '../../layout/Portals.jsx';
 import { useAuth } from '../../lib/auth.jsx';
 import { adminRoleLabel } from '../../lib/vendorOnboarding.js';
+import { SocietyPhotos } from '../../components/SocietyPhotos.jsx';
 import { hasPropertyDetails, propertyRows } from '../../lib/propertyDetails.js';
 
 const TABS = [
@@ -160,6 +161,10 @@ function ApplicationDrawer({ id, onClose, onChanged }) {
                   <p className="mt-2 rounded-xl bg-brand-bg px-4 py-3 text-xs text-brand-muted">This application was sent before property details were asked for.</p>
                 </>
               )}
+              <div className="mt-3">
+                <p className="text-[11px] font-semibold text-gray-500">Society photos</p>
+                <SocietyPhotos photos={r.photos} testId="application-photos" empty="No photos (applications sent before photos were asked for)." />
+              </div>
               <div className="mt-3">
                 <p className="mb-1.5 text-[11px] font-semibold text-gray-500">Sanctioned layout plan</p>
                 {r.layoutPlan?.url ? (

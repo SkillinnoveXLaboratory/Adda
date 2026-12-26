@@ -12,6 +12,7 @@ import { formatDate, money, timeAgo, titleCase } from '../../../../lib/format';
 import { isValidEmail, isValidPhone, normalizePhone, phoneInput, PHONE_INPUT_MAX } from '../../../../lib/validation';
 import { lineOfBusinessLabel } from '../../../../lib/cashfree';
 import { SOCIETY_KYC_STATUS, SOCIETY_PAYOUT_STATUS } from '../../../../lib/societyPayout';
+import { SocietyPhotosCard } from '../../../../components/SocietyPhotos';
 import { colors } from '../../../../theme';
 
 /** Same roles / wording as Master Admin (Admin_Panel/src/lib/roles.js). */
@@ -161,6 +162,8 @@ export default function PartnerSociety() {
           <SocietyPayoutCard societyId={id} manage={manage && s.status === 'active'} />
           <PaymentsConfig key={`${s._id}-${s.payments?.verifiedAt || ''}`} society={s} onSaved={q.reload} readOnly={!manage} />
           <JoiningBonusConfig society={s} onSaved={q.reload} readOnly={!manage} />
+
+          <SocietyPhotosCard photos={s.photos} testID="partner-society-photos" />
 
           {s.propertyDetails?.propertyType ? (
             <KVBlock

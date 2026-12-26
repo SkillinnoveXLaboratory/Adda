@@ -22,7 +22,7 @@ write APIs). **`manage` always includes `view`** (`normalizePlatformPermissions`
 | dashboard | totals + insights | — |
 | applications | list/detail | review, approve, reject — **never one they added** (403 `OWN_APPLICATION`; owner can) |
 | visits | every partner's society visits (outcome, note, GPS spot, distance) | assign visits (society, address, planned spot, due date), edit / cancel ones still to do — see `skills/partner-visits` |
-| onboarding | "Added by me" list + status | **Add society**: property type (building/plot), registered or not, flats/plots, buildings + floors (building only), chief promoter, builder (optional), address, map location, sanctioned layout plan, first admin — always sent to Applications for approval |
+| onboarding | "Added by me" list + status | **Add society**: property type (building/plot), registered or not, flats/plots, buildings + floors (building only), chief promoter, builder (optional), **society photos (at least 1, at most 4, images only)**, address, map location, sanctioned layout plan, first admin — always sent to Applications for approval |
 | societies | list, detail (read only) | suspend/reactivate, payments, add admins, reset links, every write inside the workspace |
 | members | directory, profile (masked) | reveal, set password, sign out everywhere, change mobile, move membership |
 | accounts | all accounts | enable / disable |

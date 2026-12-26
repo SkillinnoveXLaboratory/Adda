@@ -4,7 +4,7 @@ import { api } from '../../lib/api.js';
 import { useAuth } from '../../lib/auth.jsx';
 import { INDIAN_STATES } from '../../lib/india.js';
 import { focusFirstError } from '../../lib/validation.js';
-import { emptySociety, societyPayload, societyServerErrors } from '../../lib/addSociety.js';
+import { emptySociety, SOCIETY_PHOTOS_MAX, societyPayload, societyServerErrors } from '../../lib/addSociety.js';
 import { PROPERTY_TYPES, REGISTRATION_STATUSES, unitsLabel } from '../../lib/propertyDetails.js';
 import { Alert, Button, Card, cx, Icon, PageHeader } from '../../components/ui.jsx';
 import { Field, FileUploader, Input, Select } from '../../components/Form.jsx';
@@ -232,7 +232,41 @@ export default function AddSocietyNew() {
         </div>
       </Section>
 
-      <Section step="5" title="Documents" subtitle="JPG, PNG, WEBP or PDF, up to 8 MB each. Files are visible only to the platform team.">
+      <Section step="5" title="Society photos" subtitle={`At least 1, up to ${SOCIETY_PHOTOS_MAX}: the building / gate / campus. JPG, PNG or WEBP, up to 8 MB each.`}>
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4" data-testid="add-society-photos">
+          {[...(v.photos || []), ...((v.photos || []).length < SOCIETY_PHOTOS_MAX ? [null] : [])].map((ph, i) => (
+            <UploadTile
+              key={ph?._id || 'new'}
+              label={ph ? `Photo ${i + 1}` : (v.photos || []).length ? 'Add another photo' : 'Society photo *'}
+              name={`photo${i}`}
+              endpoint={UPLOADS}
+              allowPdf={false}
+              value={ph}
+              onChange={(x) => {
+                // Uploads finish asynchronously: change the latest list, found by id (not by a stale index).
+                setV((cur) => {
+                  const list = [...(cur.photos || [])];
+                  const at = ph ? list.findIndex((p) => p._id === ph._id) : -1;
+                  if (at < 0 && x) list.push(x);
+                  else if (at >= 0 && x) list[at] = x;
+                  else if (at >= 0) list.splice(at, 1);
+                  return { ...cur, photos: list.slice(0, SOCIETY_PHOTOS_MAX) };
+                });
+                clear(['photos']);
+              }}
+              onBusyChange={onBusyChange}
+              testId={ph ? `add-society-photo-${i}` : 'add-society-photo-new'}
+            />
+          ))}
+        </div>
+        {errors.photos && (
+          <p className="mt-2 text-[11px] font-medium text-rose-500" role="alert" data-testid="add-society-photos-error">
+            {errors.photos}
+          </p>
+        )}
+      </Section>
+
+      <Section step="6" title="Documents" subtitle="JPG, PNG, WEBP or PDF, up to 8 MB each. Files are visible only to the platform team.">
         <div className="grid grid-cols-1 gap-6 sm:grid-cols-[220px_1fr]">
           <UploadTile label="Sanctioned layout plan *" name="layoutPlan" endpoint={UPLOADS} value={v.layoutPlan} onChange={(x) => set({ layoutPlan: x })} error={errors.layoutPlan} onBusyChange={onBusyChange} testId="add-society-layout-plan" />
           <div className="min-w-0">

@@ -465,6 +465,8 @@ const registrationSchema = new Schema$5(
     propertyDetails: propertyDetailsFields,
     // Sanctioned layout plan (upload purpose "registration"), kept apart from the other `documents`.
     layoutPlan: { type: ObjectId$5, ref: 'UploadedMedia' },
+    // Society photos (1–4 images, upload purpose "registration"), required in "Add society"; copied to the Society.
+    photos: [{ type: ObjectId$5, ref: 'UploadedMedia' }],
     // 'platform' = added by the owner or a Partner in Master Admin / the Partner app (Add society).
     source: { type: String, enum: ['public', 'platform'], default: 'public' },
     submittedBy: { type: ObjectId$5, ref: 'User', index: true },
@@ -499,6 +501,7 @@ const societySchema = new Schema$5(
     totalUnits: { type: Number, min: 0, max: 100000 },
     propertyDetails: propertyDetailsFields,
     layoutPlan: { type: ObjectId$5, ref: 'UploadedMedia' },
+    photos: [{ type: ObjectId$5, ref: 'UploadedMedia' }],
     // Branding shown in SocialPanel (public image, upload purpose "society_logo") and the society's map location.
     logo: { type: ObjectId$5, ref: 'UploadedMedia' },
     location: geoPointField(),
@@ -4945,7 +4948,11 @@ const registration = z.object({
   submit: z.boolean().default(true),
 });
 /** Partner / owner "Add society" (always submitted for approval): the property facts, layout plan and location are required. */
-const platformRegistration = registration.omit({ submit: true }).extend({ totalUnits: z.number().int().min(1).max(100000), propertyDetails: propertyDetailsBody, layoutPlan: objectId, location: geoInput }).strict();
+const SOCIETY_PHOTOS_MAX = 4;
+const platformRegistration = registration
+  .omit({ submit: true })
+  .extend({ totalUnits: z.number().int().min(1).max(100000), propertyDetails: propertyDetailsBody, layoutPlan: objectId, location: geoInput, photos: z.array(objectId, { error: 'Add at least one photo of the society' }).min(1, 'Add at least one photo of the society').max(SOCIETY_PHOTOS_MAX, `Add at most ${SOCIETY_PHOTOS_MAX} society photos`) })
+  .strict();
 const registrationStatus = z.object({ referenceCode: z.string().trim().toUpperCase().min(6).max(30), accessKey: z.string().trim().min(8).max(100) });
 const registrationActivate = registrationStatus.extend({ password: z.string().min(10).max(200) });
 const registrationUpdate = patchOf(registration).extend({ referenceCode: z.string().trim().toUpperCase(), accessKey: z.string().min(8).max(100), submit: z.boolean().default(false), location: geoInput.nullable().optional() });
@@ -9627,21 +9634,24 @@ async function listRegistrations(req, res) {
 }
 
 async function getRegistration(req, res) {
-  const r = await SocietyRegistration.findById(req.valid.params.id).populate('documents').populate('layoutPlan').populate('reviewedBy', 'name').populate('submittedBy', 'name platformRole').lean();
+  const r = await SocietyRegistration.findById(req.valid.params.id).populate('documents').populate('layoutPlan').populate('photos').populate('reviewedBy', 'name').populate('submittedBy', 'name platformRole').lean();
   if (!r) throw notFound('Registration');
-  res.json({ ...r, documents: presentMedia(r.documents), layoutPlan: r.layoutPlan ? presentMedia([r.layoutPlan])[0] : null, location: presentLocation(r), locationLabel: undefined });
+  res.json({ ...r, documents: presentMedia(r.documents), layoutPlan: r.layoutPlan ? presentMedia([r.layoutPlan])[0] : null, photos: presentMedia(r.photos || []), location: presentLocation(r), locationLabel: undefined });
 }
 
 /** Master Admin / Partner app "Add society": an application submitted for approval (permission onboarding.manage). */
 async function createPlatformRegistration(req, res) {
-  const { documents, location, layoutPlan, ...data } = req.valid.body;
+  const { documents, location, layoutPlan, photos, ...data } = req.valid.body;
   const docIds = await attachRegistrationDocs(documents);
   const [planId] = await attachRegistrationDocs([layoutPlan]);
   if (docIds.some((d) => String(d) === String(planId))) throw badRequest('Upload the layout plan separately from the other documents');
+  const photoIds = await attachRegistrationDocs(photos);
+  if (photoIds.some((p) => String(p) === String(planId) || docIds.some((d) => String(d) === String(p)))) throw new AppError(400, 'VALIDATION_ERROR', 'Society photos must be separate from the layout plan and documents', [{ path: 'photos', message: 'Upload the society photos separately from the layout plan and documents' }]);
+  if (await UploadedMedia.exists({ _id: { $in: photoIds }, mimeType: { $not: /^image\// } })) throw new AppError(400, 'VALIDATION_ERROR', 'Society photos must be images', [{ path: 'photos', message: 'Society photos must be JPG, PNG or WebP images (not PDF)' }]);
   const referenceCode = `SR-${new Date().getFullYear()}-${shortCode(6)}`;
   // Nobody needs the public access key here: status shows in the Partner's "Added by me" list; approval emails the setup link.
-  const reg = await SocietyRegistration.create({ ...data, ...locationFields(location), documents: docIds, layoutPlan: planId, referenceCode, accessKeyHash: sha256(randomToken(12)), status: 'submitted', submittedAt: new Date(), source: 'platform', submittedBy: req.user._id });
-  await UploadedMedia.updateMany({ _id: { $in: [...docIds, planId] } }, { attachedTo: `registration:${reg._id}` });
+  const reg = await SocietyRegistration.create({ ...data, ...locationFields(location), documents: docIds, layoutPlan: planId, photos: photoIds, referenceCode, accessKeyHash: sha256(randomToken(12)), status: 'submitted', submittedAt: new Date(), source: 'platform', submittedBy: req.user._id });
+  await UploadedMedia.updateMany({ _id: { $in: [...docIds, planId, ...photoIds] } }, { attachedTo: `registration:${reg._id}` });
   await audit(req, { action: 'registration.created_by_platform', targetType: 'SocietyRegistration', targetId: reg._id, summary: `${reg.societyName} (${reg.referenceCode})` });
   res.status(201).json({ _id: reg._id, referenceCode: reg.referenceCode, status: reg.status, societyName: reg.societyName });
 }
@@ -9693,7 +9703,7 @@ async function approveRegistration(req, res) {
     if (isPlatformAdmin(user)) throw badRequest('The representative email belongs to a platform administrator');
     if (!user) [user] = await User.create([{ name: r.representative.name, email: r.representative.email, status: 'pending_setup' }], { session });
     const [society] = await Society.create(
-      [{ name: r.societyName, code: `SOC${shortCode(5)}`, addressLine: r.addressLine, area: r.area, city: r.city, state: r.state, pincode: r.pincode, phone: r.phone, email: r.email, registration: r._id, totalUnits: r.totalUnits, propertyDetails: r.propertyDetails?.propertyType ? r.propertyDetails : undefined, layoutPlan: r.layoutPlan, ...locationFields(presentLocation(r)) }],
+      [{ name: r.societyName, code: `SOC${shortCode(5)}`, addressLine: r.addressLine, area: r.area, city: r.city, state: r.state, pincode: r.pincode, phone: r.phone, email: r.email, registration: r._id, totalUnits: r.totalUnits, propertyDetails: r.propertyDetails?.propertyType ? r.propertyDetails : undefined, layoutPlan: r.layoutPlan, photos: r.photos?.length ? r.photos : undefined, ...locationFields(presentLocation(r)) }],
       { session },
     );
     await SocietyStaff.create([{ society: society._id, user: user._id, role: 'admin', title: r.representative.designation, addedBy: req.user._id }], { session });
@@ -9733,9 +9743,10 @@ async function listSocieties(req, res) {
 }
 
 async function getSociety(req, res) {
-  const s = await Society.findById(req.valid.params.id).populate('logo').populate('layoutPlan').lean();
+  const s = await Society.findById(req.valid.params.id).populate('logo').populate('layoutPlan').populate('photos').lean();
   if (!s) throw notFound('Society');
   s.layoutPlan = s.layoutPlan ? presentMedia([s.layoutPlan])[0] : null;
+  s.photos = presentMedia(s.photos || []);
   const [staff, residents, invoices] = await Promise.all([
     SocietyStaff.find({ society: s._id }).populate('user', 'name email phone status lastLoginAt').lean(),
     SocietyMembership.countDocuments({ society: s._id, status: 'approved' }),

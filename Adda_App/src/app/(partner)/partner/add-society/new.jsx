@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -46,8 +46,11 @@ const EMPTY = {
   repPhone: '',
   repEmail: '',
   layoutPlan: null,
+  photos: [],
   documents: [],
 };
+/** Society photos: at least one, at most four (images only). */
+const MAX_PHOTOS = 4;
 
 const digitsOnly = (v, max = 6) => String(v || '').replace(/\D/g, '').slice(0, max);
 const trim = (v) => String(v || '').trim();
@@ -104,6 +107,8 @@ function buildRequest(f) {
   if (!trim(f.repEmail)) e.repEmail = 'Enter the admin’s email address';
   else if (!isValidEmail(f.repEmail) || trim(f.repEmail).length > 200) e.repEmail = 'Enter a valid email address, e.g. name@example.com';
   if (!f.layoutPlan) e.layoutPlan = 'Upload the sanctioned layout plan';
+  if (!f.photos.length) e.photos = 'Add at least one photo of the society';
+  else if (f.photos.length > MAX_PHOTOS) e.photos = `Add at most ${MAX_PHOTOS} society photos`;
   if (f.documents.length > MAX_DOCS) e.documents = `Up to ${MAX_DOCS} documents`;
   const errors = Object.fromEntries(Object.entries(e).filter(([, v]) => v));
   if (Object.keys(errors).length) return { errors, body: null };
@@ -127,6 +132,7 @@ function buildRequest(f) {
       ...(builder ? { builder } : {}),
     },
     layoutPlan: f.layoutPlan._id,
+    photos: f.photos.map((x) => x._id),
     location: { lat: f.location.lat, lng: f.location.lng, ...(f.location.label ? { label: String(f.location.label).slice(0, 200) } : {}) },
     representative: { name: trim(repName), ...(trim(f.repDesignation) ? { designation: trim(f.repDesignation) } : {}), phone: normalizePhone(repPhone), email: trim(f.repEmail).toLowerCase() },
     documents: f.documents.map((d) => d._id),
@@ -155,6 +161,7 @@ function fieldFor(path, sameAsPromoter) {
   let f = PATHS[p];
   if (!f && p.startsWith('location')) f = 'location';
   if (!f && p.startsWith('documents')) f = 'documents';
+  if (!f && p.startsWith('photos')) f = 'photos';
   if (!f && p.startsWith('propertyDetails.chiefPromoter')) f = 'promoterName';
   if (!f && TOP_FIELDS.includes(p)) f = p;
   // With "Same as chief promoter" on, the admin's name / mobile come from the promoter fields.
@@ -205,11 +212,11 @@ async function uploadRegistrationFile(asset) {
       throw retryErr;
     }
   }
-  return { _id: media._id, mimeType: media.mimeType || asset.mimeType, size: media.size, name: media.originalName || asset.fileName || asset.name || null };
+  return { _id: media._id, mimeType: media.mimeType || asset.mimeType, size: media.size, name: media.originalName || asset.fileName || asset.name || null, localUri: asset.uri || null };
 }
 
 /** Opens the photo library / camera / PDF picker and resolves with the picked asset (or null). */
-function pickFile(title) {
+function pickFile(title, { imagesOnly = false } = {}) {
   const library = async () => {
     if (Platform.OS !== 'web') {
       const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -236,13 +243,13 @@ function pickFile(title) {
     return a ? { ...a, fileName: a.name, mimeType: a.mimeType || (/\.pdf$/i.test(a.name || '') ? 'application/pdf' : undefined), fileSize: a.size } : null;
   };
   // The web build has no action sheet: one file chooser for images and PDFs.
-  if (Platform.OS === 'web') return document(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']);
+  if (Platform.OS === 'web') return document(['image/jpeg', 'image/png', 'image/webp', ...(imagesOnly ? [] : ['application/pdf'])]);
   return new Promise((resolve) => {
     const run = (fn) => () => fn().then(resolve, () => resolve(null));
-    Alert.alert(title, `A clear photo or a PDF, up to ${UPLOAD_MAX_MB} MB.`, [
+    Alert.alert(title, `A clear photo${imagesOnly ? '' : ' or a PDF'}, up to ${UPLOAD_MAX_MB} MB.`, [
       { text: 'Photo library', onPress: run(library) },
       { text: 'Take a photo', onPress: run(camera) },
-      { text: 'PDF document', onPress: run(() => document('application/pdf')) },
+      ...(imagesOnly ? [] : [{ text: 'PDF document', onPress: run(() => document('application/pdf')) }]),
       { text: 'Cancel', style: 'cancel', onPress: () => resolve(null) },
     ], { cancelable: true, onDismiss: () => resolve(null) });
   });
@@ -332,8 +339,9 @@ export default function PartnerAddSocietyNew() {
   const [general, setGeneral] = useState(null);
   const [planBusy, setPlanBusy] = useState(false);
   const [docBusy, setDocBusy] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const done = useRef(false);
-  const uploading = planBusy || docBusy;
+  const uploading = planBusy || docBusy || photoBusy;
   const plot = f.propertyType === 'plot';
 
   const clear = (keys) => setErrors((e) => (keys.some((k) => e[k]) ? Object.fromEntries(Object.entries(e).filter(([k]) => !keys.includes(k))) : e));
@@ -341,8 +349,8 @@ export default function PartnerAddSocietyNew() {
   // With "Same as chief promoter", editing the promoter also clears the admin's name / mobile errors.
   const setPromoter = (k, rep) => (val) => (setF((x) => ({ ...x, [k]: val })), clear([k, ...(f.sameAsPromoter ? [rep] : [])]));
 
-  const uploadPicked = async (title, setBusy) => {
-    const asset = await pickFile(title);
+  const uploadPicked = async (title, setBusy, opts) => {
+    const asset = await pickFile(title, opts);
     if (!asset) return null;
     setBusy(true);
     try {
@@ -361,6 +369,14 @@ export default function PartnerAddSocietyNew() {
     if (uploading) return;
     const media = await uploadPicked('Sanctioned layout plan', setPlanBusy);
     if (media) set('layoutPlan')(media);
+  };
+  const addPhoto = async () => {
+    if (uploading || f.photos.length >= MAX_PHOTOS) return;
+    const media = await uploadPicked('Add a society photo', setPhotoBusy, { imagesOnly: true });
+    if (!media) return;
+    if (media.mimeType && !/^image\//.test(media.mimeType)) return toast.error('Choose a photo (JPG, PNG or WebP), not a PDF');
+    setF((x) => (x.photos.length >= MAX_PHOTOS ? x : { ...x, photos: [...x.photos, media] }));
+    clear(['photos']);
   };
   const addDocument = async () => {
     if (uploading || f.documents.length >= MAX_DOCS) return;
@@ -499,7 +515,35 @@ export default function PartnerAddSocietyNew() {
             <Field label="Email" value={f.repEmail} onChangeText={set('repEmail')} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} maxLength={200} autoComplete="off" placeholder="name@example.com" hint="The account setup link is sent here" error={errors.repEmail} testID="partner-add-society-rep-email" />
           </Section>
 
-          <Section step="6" title="Layout plan & documents" subtitle="The sanctioned layout plan is required. Add other documents (registration certificate, NOC …) if you have them.">
+          <Section step="6" title="Society photos" subtitle={`At least 1, up to ${MAX_PHOTOS}: the building, gate or campus. Photos only, up to ${UPLOAD_MAX_MB} MB each.`} testID="partner-add-society-photos">
+            <View style={styles.photos}>
+              {f.photos.map((ph, i) => (
+                <View key={ph._id} style={styles.photo} testID={`partner-add-society-photo-${i}`}>
+                  {ph.localUri ? <Image source={{ uri: ph.localUri }} style={styles.photoImg} resizeMode="cover" accessibilityLabel={`Society photo ${i + 1}`} /> : <Ionicons name="image-outline" size={28} color={colors.goldDark} />}
+                  <Pressable onPress={() => !uploading && (setF((x) => ({ ...x, photos: x.photos.filter((y) => y._id !== ph._id) })), clear(['photos']))} hitSlop={6} style={styles.photoRemove} accessibilityRole="button" accessibilityLabel={`Remove society photo ${i + 1}`} testID={`partner-add-society-photo-remove-${i}`}>
+                    <Ionicons name="close" size={16} color="#fff" />
+                  </Pressable>
+                </View>
+              ))}
+              {photoBusy ? (
+                <View style={styles.photo}>
+                  <ActivityIndicator color={colors.navy} />
+                </View>
+              ) : null}
+              {f.photos.length < MAX_PHOTOS && !photoBusy ? (
+                <Pressable onPress={addPhoto} disabled={uploading} style={({ pressed }) => [styles.photo, styles.photoAdd, errors.photos && { borderColor: colors.danger }, pressed && { opacity: 0.7 }]} accessibilityRole="button" accessibilityLabel="Add a society photo" testID="partner-add-society-photo-add">
+                  <Ionicons name="camera-outline" size={24} color={colors.navy} />
+                  <T size={11.5} weight="bold" color={colors.navy}>
+                    {f.photos.length ? 'Add photo' : 'Add photo *'}
+                  </T>
+                </Pressable>
+              ) : null}
+            </View>
+            <T size={11.5} color={colors.muted}>{`${f.photos.length}/${MAX_PHOTOS} photos`}</T>
+            <FieldError>{errors.photos}</FieldError>
+          </Section>
+
+          <Section step="7" title="Layout plan & documents" subtitle="The sanctioned layout plan is required. Add other documents (registration certificate, NOC …) if you have them.">
             <FileRow file={f.layoutPlan} busy={planBusy} label="Sanctioned layout plan" error={errors.layoutPlan} testID="partner-add-society-layout-plan">
               <Button title={f.layoutPlan ? 'Replace' : 'Upload'} variant="alt" small disabled={uploading} onPress={chooseLayoutPlan} style={{ minHeight: 44 }} accessibilityLabel={`${f.layoutPlan ? 'Replace' : 'Upload'} sanctioned layout plan`} testID="partner-add-society-layout-plan-choose" />
               {f.layoutPlan ? <Button title="Remove" variant="danger" small disabled={uploading} onPress={() => set('layoutPlan')(null)} style={{ minHeight: 44 }} accessibilityLabel="Remove sanctioned layout plan" testID="partner-add-society-layout-plan-remove" /> : null}
@@ -525,3 +569,11 @@ export default function PartnerAddSocietyNew() {
     </PartnerScreen>
   );
 }
+
+const styles = StyleSheet.create({
+  photos: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  photo: { width: '47%', aspectRatio: 4 / 3, borderRadius: 12, overflow: 'hidden', backgroundColor: colors.bg, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  photoImg: { width: '100%', height: '100%' },
+  photoAdd: { borderStyle: 'dashed', borderColor: colors.inputBorder, gap: 4 },
+  photoRemove: { position: 'absolute', top: 6, right: 6, width: 28, height: 28, borderRadius: 14, backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center' },
+});

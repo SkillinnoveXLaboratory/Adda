@@ -17,6 +17,7 @@ import { SetupLinkModal } from '../../components/SetupLinkModal.jsx';
 import { LocationInfo } from '../../components/LocationInfo.jsx';
 import { ShopLogo } from '../../components/ShopLogo.jsx';
 import { SocietyPayoutCard } from '../../components/SocietyPayoutCard.jsx';
+import { SocietyPhotos } from '../../components/SocietyPhotos.jsx';
 
 const SETTLEMENT_HELP = {
   cashfree_split: 'Residents pay through Cashfree and each payment is split straight to the society’s bank account (the society’s Cashfree Easy Split vendor). NIVASA keeps nothing.',
@@ -289,6 +290,10 @@ export default function SocietyDetail() {
                       <p className="mt-3 text-[11px] text-brand-muted">Property details weren’t collected when this society registered.</p>
                     </>
                   )}
+                  <div className="mt-4">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Society photos</p>
+                    <SocietyPhotos photos={s.photos} />
+                  </div>
                   <div className="mt-4">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Sanctioned layout plan</p>
                     {s.layoutPlan?.url ? (

@@ -62,6 +62,7 @@ describe('Add society form', () => {
     lng: '88.3639',
     repEmail: 'kiran@example.com',
     layoutPlan: { _id: 'plan1', name: 'plan.pdf' },
+    photos: [{ _id: 'ph1', sig: 'a' }, { _id: 'ph2', sig: 'b' }],
     documents: [{ _id: 'doc1' }],
   });
   it('requires location, layout plan and a first admin', () => {
@@ -79,10 +80,17 @@ describe('Add society form', () => {
     expect(body.phone).toBe('3322345678');
     expect(body.email).toBe('office@greenmeadows.org');
     expect(body.layoutPlan).toBe('plan1');
+    expect(body.photos).toEqual(['ph1', 'ph2']);
     expect(body.documents).toEqual(['doc1']);
     expect(body.location).toEqual({ lat: 22.5726, lng: 88.3639 });
     expect(body.propertyDetails.totalFloors).toBe(12);
     expect(body).not.toHaveProperty('submit');
+  });
+  it('society photos: at least 1, at most 4, no duplicates', () => {
+    expect(societyPayload({ ...filled(), photos: [] }).errors.photos).toBe('Add at least one photo of the society');
+    expect(societyPayload({ ...filled(), photos: [1, 2, 3, 4, 5].map((n) => ({ _id: `p${n}`, sig: `${n}` })) }).errors.photos).toMatch(/at most 4/);
+    expect(societyPayload({ ...filled(), photos: [{ _id: 'a', sig: 'same' }, { _id: 'b', sig: 'same' }] }).errors.photos).toMatch(/twice/);
+    expect(societyServerErrors({ code: 'VALIDATION_ERROR', status: 400, details: [{ path: ['photos'], message: 'Add at least one photo of the society' }] }).fields.photos).toMatch(/photo/);
   });
   it('server errors land on the fields on screen', () => {
     const err = { code: 'VALIDATION_ERROR', status: 400, details: [{ path: 'representative.phone', message: 'bad' }, { path: 'propertyDetails.totalFloors', message: 'floors' }] };

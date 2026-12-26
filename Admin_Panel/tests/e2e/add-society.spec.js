@@ -43,6 +43,14 @@ test('owner adds a society with property details; it waits for approval', async 
   await page.getByTestId('add-society-rep-email').fill(`sec.${RUN.toLowerCase()}@society.local`);
   await page.getByTestId('add-society-layout-plan-input').setInputFiles({ name: 'layout-plan.png', mimeType: 'image/png', buffer: PNG });
   await expect(page.getByTestId('add-society-layout-plan')).toContainText('layout-plan.png');
+  // Society photos: at least one required (submit shows the error), up to four.
+  await page.getByTestId('add-society-submit').click();
+  await expect(page.getByTestId('add-society-photos-error')).toHaveText('Add at least one photo of the society');
+  for (const n of [1, 2]) {
+    await page.getByTestId('add-society-photo-new-input').setInputFiles({ name: `gate-${n}.png`, mimeType: 'image/png', buffer: PNG });
+    await expect(page.getByTestId(`add-society-photo-${n - 1}`)).toContainText(`gate-${n}.png`);
+  }
+  await expect(page.getByTestId('add-society-photos-error')).toHaveCount(0);
   await page.getByTestId('add-society-submit').click();
   await expectToast(page, 'Sent for approval');
   await expect(page.getByTestId('add-society-table')).toContainText(NAME);
@@ -56,10 +64,12 @@ test('owner adds a society with property details; it waits for approval', async 
   await page.goto(`/admin/applications?open=${reg._id}`);
   await expect(page.getByTestId('application-property')).toContainText('Skyline Builders');
   await expect(page.getByTestId('application-layout-plan')).toBeVisible();
+  await expect(page.getByTestId('application-photos').locator('img')).toHaveCount(2);
   await expect(page.getByTestId('application-added-by')).toBeVisible();
 
   const approved = await apiCall('POST', `/platform/society-registrations/${reg._id}/approve`, { token, body: {} });
   await page.goto(`/admin/societies/${approved.society._id}`);
   await expect(page.getByTestId('society-property')).toContainText('Kiran Shah');
   await expect(page.getByTestId('society-layout-plan')).toBeVisible();
+  await expect(page.getByTestId('society-photos').locator('img')).toHaveCount(2);
 });

@@ -7,6 +7,7 @@ import { useApi } from '../../../../hooks/useApi';
 import { absoluteUrl, api } from '../../../../lib/api';
 import { notify } from '../../../../lib/dialog';
 import { formatDateTime } from '../../../../lib/format';
+import { SocietyPhotosCard } from '../../../../components/SocietyPhotos';
 import { colors } from '../../../../theme';
 
 const PROPERTY_TYPES = { building: 'Building', plot: 'Plot' };
@@ -78,6 +79,7 @@ export default function PartnerApplication() {
               ]}
             />
           ) : null}
+          <SocietyPhotosCard photos={r.photos} testID="partner-application-photos" />
           <PCard testID="partner-application-layout-plan">
             <T weight="bold" size={14} color={colors.navy}>
               Sanctioned layout plan

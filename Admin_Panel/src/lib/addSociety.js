@@ -26,6 +26,7 @@ export const emptySociety = () => ({
   repPhone: '',
   repEmail: '',
   layoutPlan: null, // UploadTile value { _id, name, mimeType, … }
+  photos: [], // society photos: UploadTile values, 1 to SOCIETY_PHOTOS_MAX
   documents: [], // FileUploader list [{ _id, originalName, size, mimeType }]
 });
 
@@ -41,6 +42,9 @@ const RULES = {
   repDesignation: [maxLen(80)],
   repEmail: [req('Enter the first admin’s email'), emailRule(), maxLen(200)],
 };
+
+/** Society photos in "Add society": at least one, at most four (images only). */
+export const SOCIETY_PHOTOS_MAX = 4;
 
 /** First admin name / mobile: the chief promoter's when "Same as chief promoter" is ticked. */
 export const representativeOf = (v) => (v.sameAsPromoter ? { name: v.promoterName, phone: v.promoterPhone } : { name: v.repName, phone: v.repPhone });
@@ -60,6 +64,10 @@ export function societyPayload(v) {
   Object.assign(errors, loc.errors);
   if (!loc.location && !loc.errors.lat && !loc.errors.lng) errors.lat = 'Set the society location: search the address, use your location or type the coordinates';
   if (!v.layoutPlan?._id) errors.layoutPlan = 'Upload the sanctioned layout plan';
+  const photos = (v.photos || []).filter((x) => x?._id);
+  if (!photos.length) errors.photos = 'Add at least one photo of the society';
+  else if (photos.length > SOCIETY_PHOTOS_MAX) errors.photos = `Add at most ${SOCIETY_PHOTOS_MAX} society photos`;
+  else if (new Set(photos.map((x) => x.sig || x._id)).size !== photos.length) errors.photos = 'The same photo was added twice — choose different photos';
   if (Object.keys(errors).length) return { errors, body: null };
   const body = {
     societyName: String(v.societyName).trim(),
@@ -72,6 +80,7 @@ export function societyPayload(v) {
     email: String(v.email).trim().toLowerCase(),
     ...propertyPayload(v),
     layoutPlan: v.layoutPlan._id,
+    photos: photos.map((x) => x._id),
     location: loc.location,
     representative: {
       name: String(rep.name).trim(),
@@ -89,7 +98,7 @@ export function fieldFromServerPath(path) {
   const p = Array.isArray(path) ? path.join('.') : String(path || '');
   const prop = propertyFieldFromPath(p);
   if (prop) return prop;
-  const map = { 'representative.name': 'repName', 'representative.phone': 'repPhone', 'representative.email': 'repEmail', 'representative.designation': 'repDesignation', representative: 'repName', location: 'lat', 'location.lat': 'lat', 'location.lng': 'lng', 'location.label': 'label', layoutPlan: 'layoutPlan', documents: 'documents' };
+  const map = { 'representative.name': 'repName', 'representative.phone': 'repPhone', 'representative.email': 'repEmail', 'representative.designation': 'repDesignation', representative: 'repName', location: 'lat', 'location.lat': 'lat', 'location.lng': 'lng', 'location.label': 'label', layoutPlan: 'layoutPlan', documents: 'documents', photos: 'photos' };
   if (map[p]) return map[p];
   const head = p.split('.')[0];
   return Object.prototype.hasOwnProperty.call(emptySociety(), head) ? head : null;
@@ -110,6 +119,10 @@ export function societyServerErrors(err, { sameAsPromoter = false } = {}) {
       if (f && !fields[f]) fields[f] = d.message;
     }
   } else if (err.status === 400 && /layout plan/i.test(String(err.message || ''))) fields.layoutPlan = err.message;
+  if (!fields.photos && Array.isArray(err.details)) {
+    const ph = err.details.find((d) => String(Array.isArray(d.path) ? d.path[0] : d.path || '').startsWith('photos'));
+    if (ph) fields.photos = ph.message;
+  }
   if (Object.keys(fields).length) return { fields, general: null };
   return { fields, general: err.message || 'Something went wrong. Please try again.' };
 }

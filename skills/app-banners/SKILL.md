@@ -26,7 +26,7 @@ Contract: `docs/backend/API.md` → "Banners". Related: `skills/platform-subadmi
    upload size (1200 px wide at that ratio). Audited `platform.banner_display`. **Custom**: any whole-number
    width : height (1–100 each) between 1:1 and 5:1, validated in place in the Admin card and again on the server.
 6. **Video in the app** (`BannerCarousel`, expo-video — a native module, so it needs a new APK/AAB): plays inside the
-   same banner frame, muted, no controls, `cover` fit; only the slide on screen plays, and nothing plays while the
+   same banner frame, with sound (speaker button on the banner mutes it for the session; web starts muted because browsers block sound autoplay), no controls, `cover` fit; only the slide on screen plays, and nothing plays while the
    screen is not focused. Images stay 5 s; a video moves to the next banner when it ends (60 s safety net); a single
    video loops. The frame measures itself even while showing the fallback photo (it is reused when banners arrive).
 

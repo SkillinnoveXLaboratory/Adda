@@ -103,9 +103,10 @@ const AREAS = {
   visits: { read: ['GET', '/platform/visits'], write: ['POST', '/platform/visits', {}] },
 };
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
-async function upload(token, p) {
+const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+async function upload(token, p, pdf = false) {
   const form = new FormData();
-  form.append('file', new Blob([PNG], { type: 'image/png' }), 'layout.png');
+  form.append('file', pdf ? new Blob([PDF], { type: 'application/pdf' }) : new Blob([PNG], { type: 'image/png' }), pdf ? 'doc.pdf' : 'layout.png');
   const res = await fetch(`${API}${p}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
   return { status: res.status, json: await res.json().catch(() => null) };
 }
@@ -286,6 +287,9 @@ async function main() {
   const plan = await upload(AT, '/platform/society-registrations/uploads');
   ok('partner uploads the layout plan → 201', plan.status === 201 && plan.json?._id, plan);
   const doc = await upload(AT, '/platform/society-registrations/uploads');
+  const ph = [];
+  for (let i = 0; i < 6; i++) ph.push((await upload(AT, '/platform/society-registrations/uploads')).json?._id);
+  const pdfPhoto = (await upload(AT, '/platform/society-registrations/uploads', true)).json?._id;
   const base6 = { societyName: `Partner Added Heights ${RUN}`, addressLine: '12 MG Road, Kothrud', city: 'Pune', state: 'Maharashtra', pincode: '411038', phone: '9876543210', email: `office.${RUN}@society.local`, totalUnits: 48, representative: { name: 'Meera Joshi', designation: 'Secretary', phone: '9876543211', email: `sec.${RUN}@society.local` }, location: { lat: 18.5074, lng: 73.8077 }, documents: [doc.json?._id], layoutPlan: plan.json?._id };
   const building = { propertyType: 'building', registrationStatus: 'registered', totalBuildings: 3, totalFloors: 12, chiefPromoter: { name: 'Rohan Patil', phone: '9876543212' }, builder: { name: 'Shree Developers', phone: '9876543213' } };
   r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: { ...building, totalFloors: undefined } } });
@@ -293,9 +297,14 @@ async function main() {
   r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, layoutPlan: undefined, propertyDetails: building } });
   ok('no layout plan → 400', r.status === 400, r.status);
   r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: building } });
+  ok('no society photo → 400 (at least one)', r.status === 400 && r.json?.error?.details?.some((d) => String(d.path).startsWith('photos')), r.json?.error);
+  ok('5 society photos → 400 (at most 4)', (await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: building, photos: ph.slice(0, 5) } })).status === 400);
+  ok('a PDF as society photo → 400', (await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: building, photos: [pdfPhoto] } })).status === 400);
+  ok('layout plan reused as a photo → 400', (await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: building, photos: [base6.layoutPlan] } })).status === 400);
+  r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: building, photos: [ph[0], ph[1]] } });
   ok('partner adds a society → 201 submitted', r.status === 201 && r.json?.status === 'submitted' && /^SR-/.test(r.json?.referenceCode), r);
   const regId = r.json?._id;
-  r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: building } });
+  r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, propertyDetails: building, photos: [ph[2]] } });
   ok('same layout plan can’t be reused → 400', r.status === 400, r.status);
   const mine = await call('GET', '/platform/my-society-registrations', { token: AT });
   ok('"Added by me" lists it with status', mine.status === 200 && mine.json?.items?.some((x) => x._id === regId && x.status === 'submitted' && x.propertyType === 'building'), mine.json?.items?.[0]);
@@ -305,13 +314,13 @@ async function main() {
   ok('…nor mark it under review', code(await call('POST', `/platform/society-registrations/${regId}/review`, { token: AT })) === 'OWN_APPLICATION');
   ok('…nor reject it', code(await call('POST', `/platform/society-registrations/${regId}/reject`, { token: AT, body: { reason: 'own check' } })) === 'OWN_APPLICATION');
   const det = await call('GET', `/platform/society-registrations/${regId}`, { token: OT });
-  ok('application shows property details, layout plan and who added it', det.json?.propertyDetails?.totalBuildings === 3 && det.json?.propertyDetails?.chiefPromoter?.name === 'Rohan Patil' && det.json?.layoutPlan?.url && det.json?.submittedBy?.name === 'Field Partner' && det.json?.source === 'platform', det.json);
+  ok('application shows property details, layout plan and who added it', det.json?.propertyDetails?.totalBuildings === 3 && det.json?.propertyDetails?.chiefPromoter?.name === 'Rohan Patil' && det.json?.layoutPlan?.url && det.json?.submittedBy?.name === 'Field Partner' && det.json?.source === 'platform' && det.json?.photos?.length === 2 && det.json.photos[0].url, det.json);
   const appr = await call('POST', `/platform/society-registrations/${regId}/approve`, { token: OT, body: {} });
   ok('owner approves it → society created', appr.status === 200 && appr.json?.society?.code, appr);
   const soc = await call('GET', `/platform/societies/${appr.json?.society?._id}`, { token: OT });
-  ok('society keeps property details + layout plan + units', soc.json?.propertyDetails?.propertyType === 'building' && soc.json?.propertyDetails?.builder?.name === 'Shree Developers' && soc.json?.layoutPlan?.url && soc.json?.totalUnits === 48, soc.json?.propertyDetails);
+  ok('society keeps property details + layout plan + units', soc.json?.propertyDetails?.propertyType === 'building' && soc.json?.propertyDetails?.builder?.name === 'Shree Developers' && soc.json?.layoutPlan?.url && soc.json?.totalUnits === 48 && soc.json?.photos?.length === 2, soc.json?.propertyDetails);
   const plan2 = await upload(AT, '/platform/society-registrations/uploads');
-  r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, societyName: `Partner Plots ${RUN}`, documents: [], layoutPlan: plan2.json?._id, propertyDetails: { propertyType: 'plot', registrationStatus: 'unregistered', totalBuildings: 4, totalFloors: 2, chiefPromoter: { name: 'Rohan Patil', phone: '9876543212' } } } });
+  r = await call('POST', '/platform/society-registrations', { token: AT, body: { ...base6, societyName: `Partner Plots ${RUN}`, documents: [], layoutPlan: plan2.json?._id, photos: [ph[3]], propertyDetails: { propertyType: 'plot', registrationStatus: 'unregistered', totalBuildings: 4, totalFloors: 2, chiefPromoter: { name: 'Rohan Patil', phone: '9876543212' } } } });
   const plotDet = r.status === 201 ? await call('GET', `/platform/society-registrations/${r.json._id}`, { token: OT }) : r;
   ok('plot layout: buildings / floors dropped, builder optional', r.status === 201 && plotDet.json?.propertyDetails?.propertyType === 'plot' && plotDet.json?.propertyDetails?.totalBuildings === undefined, plotDet.json?.propertyDetails || r);
   await call('POST', `/platform/society-registrations/${r.json?._id}/reject`, { token: OT, body: { reason: 'dry check' } });

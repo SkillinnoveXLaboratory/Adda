@@ -126,6 +126,7 @@ async function addSociety(page, w, dir, OT) {
     const t = (id) => page.getByTestId(`partner-add-society-${id}`);
     await page.getByTestId('partner-add-society-submit').click();
     ok(w, 'add-society', /need attention/.test(await t('error-count').innerText().catch(() => '')), 'empty form shows field errors');
+    ok(w, 'add-society', /Add at least one photo of the society/.test(await page.innerText('body')), 'no society photo → error in place');
     await t('name').fill(name);
     await t('type').getByText('Plot', { exact: true }).click();
     ok(w, 'add-society', !(await t('buildings').isVisible().catch(() => false)), 'Plot hides buildings / floors');
@@ -150,6 +151,12 @@ async function addSociety(page, w, dir, OT) {
     const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 8000 }), t('layout-plan-choose').click()]);
     await chooser.setFiles({ name: 'layout-plan.png', mimeType: 'image/png', buffer: PNG });
     await page.getByText('layout-plan.png').first().waitFor({ timeout: 10000 });
+    for (const n of [0, 1]) {
+      const [pc] = await Promise.all([page.waitForEvent('filechooser', { timeout: 8000 }), t('photo-add').click()]);
+      await pc.setFiles({ name: `gate-${n}.png`, mimeType: 'image/png', buffer: PNG });
+      await t(`photo-${n}`).waitFor({ timeout: 10000 });
+    }
+    ok(w, 'add-society', /2\/4 photos/.test(await t('photos').innerText()), 'two society photos added (2/4)');
     await check(page, w, 'add-society-filled', dir);
     await t('submit').click();
     await page.waitForURL((u) => new URL(u).pathname === '/partner/add-society', { timeout: 15000 });
@@ -159,10 +166,13 @@ async function addSociety(page, w, dir, OT) {
     const regs = await call('GET', `/platform/society-registrations?q=${encodeURIComponent(name)}`, { token: OT });
     const reg = regs.items?.find((r) => r.societyName === name);
     ok(w, 'add-society', reg?.source === 'platform' && reg?.propertyDetails?.totalFloors === 10 && reg?.layoutPlan && reg?.representative?.name === 'Rohan Patil', 'saved with property details, layout plan, admin = promoter');
+    const regDet = reg ? await call('GET', `/platform/society-registrations/${reg._id}`, { token: OT }) : null;
+    ok(w, 'add-society', regDet?.photos?.length === 2, 'saved with 2 society photos');
     if (reg) {
       await go(page, `/partner/applications/${reg._id}`);
       const body = await page.innerText('body');
       ok(w, 'add-society', /You added this society/.test(body) && !(await page.getByTestId('partner-app-approve').isVisible().catch(() => false)), 'own application: no Approve, explains why');
+      ok(w, 'add-society', (await page.getByTestId('partner-application-photos').locator('img').count()) === 2, 'application shows the 2 photos');
       await check(page, w, 'add-society-own-application', dir);
       await call('POST', `/platform/society-registrations/${reg._id}/reject`, { token: OT, body: { reason: 'partner audit' } });
     }
