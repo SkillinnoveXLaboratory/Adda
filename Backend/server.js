@@ -10702,6 +10702,7 @@ const partnerInsightsQuery = z
     from: date.optional(),
     to: date.optional(),
     details: z.enum(['0', '1']).optional(),
+    partner: objectId.optional(), // one partner only (the per-partner report)
   })
   .refine((q) => q.range !== 'custom' || (q.from && q.to && q.from <= q.to), { message: 'Choose a from and to date (from on or before to)', path: ['from'] });
 const istStart = (d) => new Date(`${d}T00:00:00+05:30`);
@@ -10727,7 +10728,8 @@ async function partnerInsights(req, res) {
   const span = r.start ? Math.round((r.end - r.start) / 86400000) : 30;
   const chartDays = Math.min(92, Math.max(14, span));
   const chartFrom = addDays(r.to, 1 - chartDays);
-  const partners = await User.find({ platformRole: 'sub_admin' }).select('name email status platformPermissions lastLoginAt createdAt').sort({ name: 1 }).lean();
+  const partners = await User.find({ platformRole: 'sub_admin', ...(q.partner ? { _id: q.partner } : {}) }).select('name email phone status platformPermissions lastLoginAt createdAt').sort({ name: 1 }).lean();
+  if (q.partner && !partners.length) throw notFound('Partner');
   const ids = partners.map((p) => p._id);
   const byPartner = (rows) => Object.fromEntries(rows.map((x) => [String(x._id), x]));
   const visitedGroup = {
@@ -10764,6 +10766,7 @@ async function partnerInsights(req, res) {
       _id: p._id,
       name: p.name,
       email: p.email,
+      phone: p.phone || null,
       status: p.status,
       permissions: normalizePlatformPermissions(p.platformPermissions).length,
       lastLoginAt: p.lastLoginAt || null,
@@ -10848,6 +10851,37 @@ async function partnerInsights(req, res) {
       createdAt: v.createdAt,
     }));
     payload.visitsCapped = list.length === 5000;
+    // Societies each partner registered ("Add society") in the range, with their contact details and status.
+    const regList = await SocietyRegistration.find({ submittedBy: { $in: ids }, ...inRange('createdAt') })
+      .sort({ createdAt: -1 })
+      .limit(5000)
+      .select('societyName addressLine area city state pincode phone email totalUnits status representative location locationLabel submittedAt reviewedAt decisionReason submittedBy createdAt referenceCode')
+      .populate('submittedBy', 'name email')
+      .lean();
+    payload.registrations = regList.map((g) => ({
+      partner: g.submittedBy?.name || null,
+      partnerEmail: g.submittedBy?.email || null,
+      referenceCode: g.referenceCode,
+      societyName: g.societyName,
+      address: [g.addressLine, g.area, g.city, g.state, g.pincode].filter(Boolean).join(', ') || null,
+      city: g.city || null,
+      pincode: g.pincode || null,
+      phone: g.phone || null,
+      email: g.email || null,
+      totalUnits: g.totalUnits ?? null,
+      contactName: g.representative?.name || null,
+      contactDesignation: g.representative?.designation || null,
+      contactPhone: g.representative?.phone || null,
+      contactEmail: g.representative?.email || null,
+      lat: g.location?.coordinates?.[1] ?? null,
+      lng: g.location?.coordinates?.[0] ?? null,
+      locationLabel: g.locationLabel || null,
+      status: g.status,
+      decisionReason: g.decisionReason || null,
+      createdAt: g.createdAt,
+      reviewedAt: g.reviewedAt || null,
+    }));
+    payload.registrationsCapped = regList.length === 5000;
   }
   res.json(payload);
 }

@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { api, saveBlob } from '../../lib/api.js';
 import { useQuery } from '../../lib/hooks.js';
 import { formatDate, formatDateTime, formatINR, formatNumber, formatRelative, todayIST } from '../../lib/format.js';
-import { filterPartners, interestRate, OUTCOME_KEYS, OUTCOME_LABELS, partnerReportCsv, RANGES, rangeLabel, reportFileName, SORTS } from '../../lib/partnerReport.js';
+import { filterPartners, interestRate, OUTCOME_KEYS, OUTCOME_LABELS, partnerWorkbook, RANGES, rangeLabel, reportFileName, SORTS } from '../../lib/partnerReport.js';
 import { Alert, Badge, Button, Card, PageHeader, PageSkeleton } from '../../components/ui.jsx';
 import { BarChart, DoughnutChart, Legend, MetricCard, SERIES } from '../../components/Charts.jsx';
 import { DataTable } from '../../components/DataTable.jsx';
@@ -17,8 +17,8 @@ const shortDay = (d) => new Date(`${d}T00:00:00+05:30`).toLocaleDateString('en-I
 
 /**
  * Master Admin → Partners → Partner dashboard (owner only, GET /platform/partner-insights): totals and daily visits,
- * outcomes, then every partner in one table with all their numbers. Reports: today, all time, or the chosen range —
- * a CSV with the summary, one row per partner and every visit.
+ * outcomes, then every partner in one table with all their numbers. Reports (Excel, fetched fresh at click): today, all
+ * time, the chosen range, or one partner — Summary, Partners, Leads, Registered societies and Planned visits tabs.
  */
 export default function PartnerDashboard() {
   const toast = useToast();
@@ -33,14 +33,17 @@ export default function PartnerDashboard() {
   const d = q.data;
   const rows = useMemo(() => filterPartners(d?.partners || [], view), [d, view]);
 
-  const download = async (key) => {
+  /** key: 'today' | 'all' | 'range' | a partner id (that partner, current period). Always fetched fresh. */
+  const download = async (key, partner = null) => {
     if (downloading) return;
     setDownloading(key);
     try {
-      const params = key === 'range' ? query : { range: key };
-      const data = await api.get('/platform/partner-insights', { ...params, details: '1' });
-      saveBlob(new Blob([String.fromCharCode(0xfeff), partnerReportCsv(data)], { type: 'text/csv;charset=utf-8' }), reportFileName(data));
-      toast.success(`${key === 'today' ? 'Today’s' : key === 'all' ? 'All-time' : rangeLabel(range)} report downloaded`);
+      const params = partner ? { ...query, partner: partner._id } : key === 'range' ? query : { range: key };
+      const [data, { default: writeExcelFile }] = await Promise.all([api.get('/platform/partner-insights', { ...params, details: '1' }), import('write-excel-file/browser')]);
+      const one = partner ? data.partners?.[0] || null : null;
+      const blob = await writeExcelFile(partnerWorkbook(data, { one }), { fontFamily: 'Calibri', fontSize: 11 }).toBlob();
+      saveBlob(blob, reportFileName(data, one));
+      toast.success(partner ? `Report for ${partner.name} downloaded` : `${key === 'today' ? 'Today’s' : key === 'all' ? 'All-time' : rangeLabel(range)} report downloaded`);
     } catch (err) {
       toast.error(err.message || 'Could not build the report');
     } finally {
@@ -61,13 +64,26 @@ export default function PartnerDashboard() {
         </div>
       ),
     },
+    { key: 'leads', header: 'Total leads', align: 'right', render: (p) => <span className="font-bold text-gray-800">{dim(p.visits.visited)}</span> },
+    { key: 'confirmed', header: 'Confirmed', align: 'right', render: (p) => (p.societies.approved ? <span className="font-bold text-emerald-600">{n(p.societies.approved)}</span> : dim(0)) },
+    {
+      key: 'registered',
+      header: 'Registered',
+      align: 'right',
+      render: (p) => (
+        <div className="min-w-[90px]">
+          <p className="text-xs font-semibold text-gray-700">{dim(p.societies.added)}</p>
+          {p.societies.added > 0 && <p className="text-[11px] text-gray-400">{`${n(p.societies.pending)} waiting · ${n(p.societies.rejected)} rejected`}</p>}
+        </div>
+      ),
+    },
+    { key: 'interested', header: 'Interested', align: 'right', render: (p) => dim(p.visits.outcomes.interested) },
     { key: 'today', header: 'Today', align: 'right', render: (p) => (p.visits.today ? <span className="font-bold text-emerald-600">{n(p.visits.today)}</span> : dim(0)) },
-    { key: 'visited', header: 'Visited', align: 'right', render: (p) => <span className="font-semibold">{dim(p.visits.visited)}</span> },
     { key: 'split', header: 'On the spot / assigned', align: 'right', render: (p) => `${n(p.visits.selfLogged)} / ${n(p.visits.fromAssigned)}` },
     { key: 'open', header: 'Open', align: 'right', render: (p) => dim(p.visits.open) },
     { key: 'overdue', header: 'Overdue', align: 'right', render: (p) => (p.visits.overdue ? <span className="font-semibold text-rose-600">{n(p.visits.overdue)}</span> : dim(0)) },
     { key: 'cancelled', header: 'Cancelled', align: 'right', render: (p) => dim(p.visits.cancelled) },
-    ...OUTCOME_KEYS.map((k) => ({ key: k, header: OUTCOME_LABELS[k], align: 'right', render: (p) => dim(p.visits.outcomes[k]) })),
+    ...OUTCOME_KEYS.filter((k) => k !== 'interested').map((k) => ({ key: k, header: OUTCOME_LABELS[k], align: 'right', render: (p) => dim(p.visits.outcomes[k]) })),
     { key: 'rate', header: 'Interest', align: 'right', render: (p) => (interestRate(p.visits.visited, p.visits.outcomes.interested) ?? '—') + (p.visits.visited ? '%' : '') },
     { key: 'far', header: '> 500 m', align: 'right', render: (p) => (p.visits.far ? <span className="text-amber-600">{n(p.visits.far)}</span> : dim(0)) },
     { key: 'dist', header: 'Avg distance', align: 'right', render: (p) => (p.visits.avgDistanceM === null ? '—' : `${n(p.visits.avgDistanceM)} m`) },
@@ -87,12 +103,20 @@ export default function PartnerDashboard() {
           <span className="text-gray-300">Never</span>
         ),
     },
-    { key: 'soc', header: 'Societies added', align: 'right', render: (p) => <span title={`${p.societies.approved} approved · ${p.societies.pending} pending · ${p.societies.rejected} rejected`}>{`${n(p.societies.added)} (${n(p.societies.approved)} ✓)`}</span> },
     { key: 'ven', header: 'Vendors added', align: 'right', render: (p) => `${n(p.vendors.added)} (${n(p.vendors.kycApproved)} KYC ✓)` },
     { key: 'earned', header: 'Earned', align: 'right', render: (p) => formatINR(p.earnings.earnedPaise, { whole: true }) },
     { key: 'balance', header: 'Balance', align: 'right', render: (p) => formatINR(p.earnings.balancePaise, { whole: true }) },
     { key: 'login', header: 'Last sign-in', render: (p) => (p.lastLoginAt ? formatRelative(p.lastLoginAt) : <span className="text-gray-300">Never</span>) },
     { key: 'joined', header: 'Joined', render: (p) => formatDate(p.joinedAt) },
+    {
+      key: 'report',
+      header: 'Report',
+      render: (p) => (
+        <Button size="sm" variant="outline" icon="fa-solid fa-file-excel" loading={downloading === p._id} disabled={Boolean(downloading) || !customReady} onClick={() => download(p._id, p)} aria-label={`Download report for ${p.name}`} data-testid="partner-report">
+          Excel
+        </Button>
+      ),
+    },
   ];
 
   return (
@@ -105,7 +129,7 @@ export default function PartnerDashboard() {
             <Button variant="outline" icon="fa-solid fa-file-arrow-down" loading={downloading === 'today'} disabled={Boolean(downloading)} onClick={() => download('today')} data-testid="report-today">
               Today’s report
             </Button>
-            <Button variant="outline" icon="fa-solid fa-file-csv" loading={downloading === 'all'} disabled={Boolean(downloading)} onClick={() => download('all')} data-testid="report-all">
+            <Button variant="outline" icon="fa-solid fa-file-excel" loading={downloading === 'all'} disabled={Boolean(downloading)} onClick={() => download('all')} data-testid="report-all">
               All-time report
             </Button>
             <Button icon="fa-solid fa-download" loading={downloading === 'range'} disabled={Boolean(downloading)} disabledReason={!customReady ? 'Choose the dates first' : null} onClick={() => download('range')} data-testid="report-range">

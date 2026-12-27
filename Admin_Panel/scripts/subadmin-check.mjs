@@ -401,6 +401,11 @@ async function main() {
   ok('all time + details: report rows include every visit with note and source', allIns.status === 200 && allIns.json?.range?.from === null && allIns.json.daily.length === 30 && allIns.json.visits?.some((v) => v.note === 'He don’t have interest' && v.source === 'assigned' && v.distanceM > 0) && allIns.json.visits.some((v) => v.source === 'self' && v.outcome === 'follow_up') && allIns.json.visits.some((v) => v.status === 'cancelled'), allIns.json?.visits?.length);
   const old = await call('GET', '/platform/partner-insights?range=custom&from=2020-01-01&to=2020-01-31', { token: OT });
   ok('an old custom range has no visits but still lists every partner', old.status === 200 && old.json?.summary?.visited === 0 && old.json.partners.length === ins.json.partners.length && old.json.daily.length === 31, old.json?.summary);
+  const regRows = (allIns.json?.registrations || []).filter((g) => g.partnerEmail === addEmail);
+  ok('all time + details: societies the partner registered, with status and contact email / phone', regRows.length >= 2 && regRows.some((g) => g.status === 'approved') && regRows.some((g) => g.status === 'rejected') && regRows.every((g) => g.societyName && g.email && g.contactEmail && g.contactPhone && g.createdAt), regRows[0]);
+  const onePartner = await call('GET', `/platform/partner-insights?range=all&details=1&partner=${field.id}`, { token: OT });
+  ok('one partner’s report: only that partner, their visits and phone field', onePartner.status === 200 && onePartner.json?.partners?.length === 1 && onePartner.json.partners[0]._id === field.id && 'phone' in onePartner.json.partners[0] && onePartner.json.visits.length === 3 && onePartner.json.visits.every((v) => v.partnerEmail === onePartner.json.partners[0].email) && Array.isArray(onePartner.json.registrations), onePartner.json?.partners?.length);
+  ok('one partner’s report: unknown partner → 404, bad id → 400', (await call('GET', `/platform/partner-insights?partner=${FAKE}`, { token: OT })).status === 404 && (await call('GET', '/platform/partner-insights?partner=nope', { token: OT })).status === 400);
   ok('summary never includes secrets / passwords', !/passwordHash|accountEnc/.test(JSON.stringify(allIns.json || {})));
 
   await call('POST', `/platform/subadmins/${field.id}/status`, { token: OT, body: { status: 'disabled' } });
