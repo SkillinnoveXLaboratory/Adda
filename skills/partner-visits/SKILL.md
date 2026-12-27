@@ -37,7 +37,8 @@ Contract: `docs/backend/API.md` → "Partner visits". Related: `skills/platform-
   visited); with `visits.view` the **Partner visits** tile → `/partner/partner-visits` (status / partner filters,
   "Where they were", cancel with manage) and `/partner/partner-visits/new` (assign; due date chips). Editing a
   visit: Master Admin only.
-- **Master Admin → Partner visits** (`/admin/partner-visits`, sidebar under Societies): tabs with counts, partner
+- **Master Admin → Partner dashboard** (`/admin/partner-dashboard`, owner only, sidebar → Partners, first item): period select (today / 7 / 30 / 90 days / all time / custom), metric cards (partners, visits today, visits in period, open + overdue, societies / vendors added, partner earnings), daily visits bar chart + outcomes doughnut, and the **All partners** table (every partner, all columns: today, visited, on-the-spot / assigned, open, overdue, cancelled, each outcome, interest %, > 500 m, avg distance, last visit, societies, vendors, earned, balance, last sign-in, joined) with search, status filter and sort. Reports (CSV, `lib/partnerReport.js`): **Today’s report**, **All-time report**, **Download this view** — summary + one row per partner + every visit with note and GPS; cells that look like formulas are prefixed with `'`. API `GET /platform/partner-insights`; checks in `subadmin-check` section 8 and `tests/e2e/partner-dashboard.spec.js`.
+- **Master Admin → Partner visits** (`/admin/partner-visits`, sidebar under Partners): tabs with counts, partner
   filter, search; table Society · Partner · Status (due / overdue, assigned by / logged by partner) · Report
   (outcome, note, distance — amber when > 500 m); Details drawer with both map points (OpenStreetMap links),
   accuracy; Assign / Edit modal (partner, society, address, planned spot via `LocationFields`, due date,

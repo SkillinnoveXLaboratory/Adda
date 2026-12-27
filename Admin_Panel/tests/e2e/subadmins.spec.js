@@ -81,8 +81,8 @@ test('the sub-admin sees only Vendors, Categories and My security', async () => 
   await page.click('[data-testid=login-submit]');
   await expect(page.getByTestId('platform-dashboard')).toBeVisible();
   // No "Dashboard" permission: a welcome card with links, not the insights.
-  await expect(page.getByTestId('welcome-pages').locator('a')).toHaveText(['Vendors', 'My earnings', 'Categories', 'My security']);
-  expect(await sidebarLabels(page)).toEqual(['Vendors', 'My earnings', 'Categories', 'My security']);
+  await expect(page.getByTestId('welcome-pages').locator('a')).toHaveText(['My earnings', 'Vendors', 'Categories', 'My security']);
+  expect(await sidebarLabels(page)).toEqual(['My earnings', 'Vendors', 'Categories', 'My security']);
   await expect(page.locator('#sidebar')).toContainText('Partner');
 });
 
@@ -136,7 +136,7 @@ test('owner changes the permissions → the sub-admin sees them after a reload',
   await page.goto('/admin');
   await page.reload();
   await expect(page.getByTestId('platform-dashboard')).toBeVisible();
-  await expect.poll(() => sidebarLabels(page)).toEqual(['Vendors', 'My earnings', 'Settings', 'My security']);
+  await expect.poll(() => sidebarLabels(page)).toEqual(['My earnings', 'Vendors', 'Settings', 'My security']);
   await page.locator('#sidebar a[href="/admin/settings"]').click();
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
   await expect(page.getByText('Platform-wide configuration · view only')).toBeVisible();

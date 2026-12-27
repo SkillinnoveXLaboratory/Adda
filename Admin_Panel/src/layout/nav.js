@@ -49,22 +49,35 @@ export const PLATFORM_NAV = [
   {
     title: 'Societies',
     items: [
+      { to: '/admin/societies', area: 'societies', label: 'All societies', icon: 'fa-regular fa-building' },
       { to: '/admin/applications', area: 'applications', label: 'Applications', icon: 'fa-regular fa-file-lines', badge: 'pendingRegistrations' },
       { to: '/admin/add-society', area: 'onboarding', label: 'Add society', icon: 'fa-solid fa-city' },
-      { to: '/admin/partner-visits', area: 'visits', label: 'Partner visits', icon: 'fa-solid fa-person-walking' },
-      { to: '/admin/societies', area: 'societies', label: 'All societies', icon: 'fa-regular fa-building' },
     ],
   },
   {
-    title: 'People',
+    title: 'Partners',
+    items: [
+      { to: '/admin/partner-dashboard', area: 'owner', label: 'Partner dashboard', icon: 'fa-solid fa-chart-line' },
+      { to: '/admin/subadmins', area: 'owner', label: 'Partners', icon: 'fa-solid fa-user-gear' },
+      { to: '/admin/partner-visits', area: 'visits', label: 'Partner visits', icon: 'fa-solid fa-person-walking' },
+      { to: '/admin/subadmin-payouts', area: 'owner', label: 'Partner payouts', icon: 'fa-solid fa-hand-holding-dollar', badge: 'subAdminPayouts' },
+      { to: '/admin/my-earnings', area: 'subadmin', label: 'My earnings', icon: 'fa-solid fa-sack-dollar' },
+    ],
+  },
+  {
+    title: 'Vendors',
+    items: [
+      { to: '/admin/vendors', area: 'vendors', label: 'Vendors', icon: 'fa-solid fa-id-card', badge: 'pendingKyc' },
+      { to: '/admin/service-bookings', area: 'service_bookings', label: 'Service bookings', icon: 'fa-regular fa-calendar-check' },
+      { to: '/admin/product-orders', area: 'orders', label: 'Product orders', icon: 'fa-solid fa-bag-shopping' },
+      { to: '/admin/earnings', area: 'earnings', label: 'Earnings', icon: 'fa-solid fa-wallet' },
+    ],
+  },
+  {
+    title: 'Members',
     items: [
       { to: '/admin/members', area: 'members', label: 'Members directory', icon: 'fa-solid fa-address-book', badge: 'pendingMembers' },
       { to: '/admin/users', area: 'accounts', label: 'Accounts', icon: 'fa-solid fa-users' },
-      { to: '/admin/vendors', area: 'vendors', label: 'Vendors', icon: 'fa-solid fa-id-card', badge: 'pendingKyc' },
-      { to: '/admin/service-bookings', area: 'service_bookings', label: 'Service bookings', icon: 'fa-regular fa-calendar-check' },
-      { to: '/admin/earnings', area: 'earnings', label: 'Earnings', icon: 'fa-solid fa-wallet' },
-      { to: '/admin/product-orders', area: 'orders', label: 'Product orders', icon: 'fa-solid fa-bag-shopping' },
-      { to: '/admin/my-earnings', area: 'subadmin', label: 'My earnings', icon: 'fa-solid fa-sack-dollar' },
     ],
   },
   {
@@ -84,8 +97,6 @@ export const PLATFORM_NAV = [
       { to: '/admin/announcements', area: 'announcements', label: 'Platform notices', icon: 'fa-solid fa-bullhorn' },
       { to: '/admin/banners', area: 'banners', label: 'App banners', icon: 'fa-regular fa-images' },
       { to: '/admin/settings', area: 'settings', label: 'Settings', icon: 'fa-solid fa-sliders' },
-      { to: '/admin/subadmins', area: 'owner', label: 'Partners', icon: 'fa-solid fa-user-gear' },
-      { to: '/admin/subadmin-payouts', area: 'owner', label: 'Partner payouts', icon: 'fa-solid fa-hand-holding-dollar', badge: 'subAdminPayouts' },
       { to: '/admin/security', area: 'self', label: 'My security', icon: 'fa-solid fa-shield-halved' },
     ],
   },

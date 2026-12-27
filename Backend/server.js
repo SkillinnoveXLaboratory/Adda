@@ -10694,6 +10694,164 @@ const visitCancelBody = z.object({ reason: optText(300) }).strict();
 const OUTCOME_LABEL = { interested: 'Interested', not_interested: 'Not interested', follow_up: 'Follow up later', not_available: 'Nobody available', other: 'Other' };
 const geoOut = (point, label) => (Array.isArray(point?.coordinates) && point.coordinates.length === 2 ? { lat: point.coordinates[1], lng: point.coordinates[0], label: label || null } : null);
 const personOut = (u) => (u && typeof u === 'object' && u._id ? { _id: u._id, name: u.name, email: u.email } : u ? { _id: u } : null);
+// ---------- Partner dashboard (owner only): insights + per-partner table + reports ----------
+const INSIGHT_RANGES = ['today', '7d', '30d', '90d', 'all', 'custom'];
+const partnerInsightsQuery = z
+  .object({
+    range: z.enum(INSIGHT_RANGES).default('30d'),
+    from: date.optional(),
+    to: date.optional(),
+    details: z.enum(['0', '1']).optional(),
+  })
+  .refine((q) => q.range !== 'custom' || (q.from && q.to && q.from <= q.to), { message: 'Choose a from and to date (from on or before to)', path: ['from'] });
+const istStart = (d) => new Date(`${d}T00:00:00+05:30`);
+const addDays = (d, n) => istDay(new Date(istStart(d).getTime() + n * 86400000));
+
+/** IST date range for a preset: { key, from, to (inclusive YYYY-MM-DD, null for all), start, end (Date, exclusive) }. */
+function insightRange({ range, from, to }) {
+  const today = istDay();
+  const days = { today: 1, '7d': 7, '30d': 30, '90d': 90 }[range];
+  if (range === 'all') return { key: range, from: null, to: today, start: null, end: istStart(addDays(today, 1)) };
+  const f = range === 'custom' ? from : addDays(today, 1 - days);
+  const t = range === 'custom' ? to : today;
+  return { key: range, from: f, to: t, start: istStart(f), end: istStart(addDays(t, 1)) };
+}
+
+async function partnerInsights(req, res) {
+  const q = req.valid.query;
+  const r = insightRange(q);
+  const today = istDay();
+  const todayStart = istStart(today);
+  const inRange = (field) => (r.start ? { [field]: { $gte: r.start, $lt: r.end } } : { [field]: { $lt: r.end } });
+  // Daily chart: the range's days (at least 14, at most 92; "all" → last 30).
+  const span = r.start ? Math.round((r.end - r.start) / 86400000) : 30;
+  const chartDays = Math.min(92, Math.max(14, span));
+  const chartFrom = addDays(r.to, 1 - chartDays);
+  const partners = await User.find({ platformRole: 'sub_admin' }).select('name email status platformPermissions lastLoginAt createdAt').sort({ name: 1 }).lean();
+  const ids = partners.map((p) => p._id);
+  const byPartner = (rows) => Object.fromEntries(rows.map((x) => [String(x._id), x]));
+  const visitedGroup = {
+    _id: '$partner',
+    visited: { $sum: 1 },
+    self: { $sum: { $cond: [{ $ifNull: ['$assignedBy', false] }, 0, 1] } },
+    ...Object.fromEntries(VISIT_OUTCOMES.map((o) => [o, { $sum: { $cond: [{ $eq: ['$outcome', o] }, 1, 0] } }])),
+    far: { $sum: { $cond: [{ $gt: ['$distanceM', 500] }, 1, 0] } },
+    distSum: { $sum: { $ifNull: ['$distanceM', 0] } },
+    distN: { $sum: { $cond: [{ $ifNull: ['$distanceM', false] }, 1, 0] } },
+    last: { $max: '$visitedAt' },
+  };
+  const [visitedRange, visitedToday, openRows, cancelledRange, assignedRange, lastVisits, regs, vendors, daily, wallets] = await Promise.all([
+    PartnerVisit.aggregate([{ $match: { partner: { $in: ids }, status: 'visited', ...inRange('visitedAt') } }, { $group: visitedGroup }]),
+    PartnerVisit.aggregate([{ $match: { partner: { $in: ids }, status: 'visited', visitedAt: { $gte: todayStart } } }, { $group: { _id: '$partner', n: { $sum: 1 } } }]),
+    PartnerVisit.aggregate([{ $match: { partner: { $in: ids }, status: 'assigned' } }, { $group: { _id: '$partner', open: { $sum: 1 }, overdue: { $sum: { $cond: [{ $and: [{ $ifNull: ['$dueDate', false] }, { $lt: ['$dueDate', today] }] }, 1, 0] } } } }]),
+    PartnerVisit.aggregate([{ $match: { partner: { $in: ids }, status: 'cancelled', ...inRange('cancelledAt') } }, { $group: { _id: '$partner', n: { $sum: 1 } } }]),
+    PartnerVisit.aggregate([{ $match: { partner: { $in: ids }, assignedBy: { $ne: null }, ...inRange('createdAt') } }, { $group: { _id: '$partner', n: { $sum: 1 } } }]),
+    PartnerVisit.aggregate([{ $match: { partner: { $in: ids }, status: 'visited' } }, { $sort: { visitedAt: -1 } }, { $group: { _id: '$partner', societyName: { $first: '$societyName' }, outcome: { $first: '$outcome' }, at: { $first: '$visitedAt' } } }]),
+    SocietyRegistration.aggregate([{ $match: { submittedBy: { $in: ids }, ...inRange('createdAt') } }, { $group: { _id: '$submittedBy', added: { $sum: 1 }, approved: { $sum: { $cond: [{ $eq: ['$status', 'approved'] }, 1, 0] } }, rejected: { $sum: { $cond: [{ $eq: ['$status', 'rejected'] }, 1, 0] } } } }]),
+    VendorProfile.aggregate([{ $match: { createdBy: { $in: ids }, ...inRange('createdAt') } }, { $group: { _id: '$createdBy', added: { $sum: 1 }, kycApproved: { $sum: { $cond: [{ $eq: ['$kycStatus', 'approved'] }, 1, 0] } } } }]),
+    PartnerVisit.aggregate([
+      { $match: { partner: { $in: ids }, status: 'visited', visitedAt: { $gte: istStart(chartFrom), $lt: r.end } } },
+      { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$visitedAt', timezone: '+05:30' } }, visits: { $sum: 1 }, partners: { $addToSet: '$partner' }, interested: { $sum: { $cond: [{ $eq: ['$outcome', 'interested'] }, 1, 0] } } } },
+    ]),
+    Promise.all(ids.map((id) => subAdminWallet(id))),
+  ]);
+  const V = byPartner(visitedRange), VT = byPartner(visitedToday), O = byPartner(openRows), C = byPartner(cancelledRange), A = byPartner(assignedRange), L = byPartner(lastVisits), R = byPartner(regs), VE = byPartner(vendors);
+  const rows = partners.map((p, i) => {
+    const k = String(p._id);
+    const v = V[k] || {};
+    const w = wallets[i];
+    return {
+      _id: p._id,
+      name: p.name,
+      email: p.email,
+      status: p.status,
+      permissions: normalizePlatformPermissions(p.platformPermissions).length,
+      lastLoginAt: p.lastLoginAt || null,
+      joinedAt: p.createdAt,
+      visits: {
+        today: VT[k]?.n || 0,
+        visited: v.visited || 0,
+        selfLogged: v.self || 0,
+        fromAssigned: (v.visited || 0) - (v.self || 0),
+        assigned: A[k]?.n || 0,
+        open: O[k]?.open || 0,
+        overdue: O[k]?.overdue || 0,
+        cancelled: C[k]?.n || 0,
+        outcomes: Object.fromEntries(VISIT_OUTCOMES.map((o) => [o, v[o] || 0])),
+        far: v.far || 0,
+        avgDistanceM: v.distN ? Math.round(v.distSum / v.distN) : null,
+        lastVisitAt: L[k]?.at || null,
+        lastSociety: L[k]?.societyName || null,
+        lastOutcome: L[k]?.outcome || null,
+      },
+      societies: { added: R[k]?.added || 0, approved: R[k]?.approved || 0, rejected: R[k]?.rejected || 0, pending: (R[k]?.added || 0) - (R[k]?.approved || 0) - (R[k]?.rejected || 0) },
+      vendors: { added: VE[k]?.added || 0, kycApproved: VE[k]?.kycApproved || 0 },
+      earnings: { earnedPaise: w.earnedPaise, paidOutPaise: w.paidOutPaise, balancePaise: w.balancePaise, paidJobs: w.paidJobs },
+    };
+  });
+  const sum = (f) => rows.reduce((a, x) => a + f(x), 0);
+  const D = Object.fromEntries(daily.map((d) => [d._id, d]));
+  const series = Array.from({ length: chartDays }, (_, i) => {
+    const day = addDays(chartFrom, i);
+    return { date: day, visits: D[day]?.visits || 0, partners: D[day]?.partners?.length || 0, interested: D[day]?.interested || 0 };
+  });
+  const payload = {
+    range: { key: r.key, from: r.from, to: r.to },
+    generatedAt: new Date(),
+    summary: {
+      partners: rows.length,
+      active: rows.filter((x) => x.status === 'active').length,
+      disabled: rows.filter((x) => x.status !== 'active').length,
+      visitsToday: sum((x) => x.visits.today),
+      partnersVisitingToday: rows.filter((x) => x.visits.today > 0).length,
+      visited: sum((x) => x.visits.visited),
+      partnersWithVisits: rows.filter((x) => x.visits.visited > 0).length,
+      open: sum((x) => x.visits.open),
+      overdue: sum((x) => x.visits.overdue),
+      cancelled: sum((x) => x.visits.cancelled),
+      outcomes: Object.fromEntries(VISIT_OUTCOMES.map((o) => [o, sum((x) => x.visits.outcomes[o])])),
+      far: sum((x) => x.visits.far),
+      societiesAdded: sum((x) => x.societies.added),
+      societiesApproved: sum((x) => x.societies.approved),
+      vendorsAdded: sum((x) => x.vendors.added),
+      earnedPaise: sum((x) => x.earnings.earnedPaise),
+      balancePaise: sum((x) => x.earnings.balancePaise),
+    },
+    daily: series,
+    partners: rows,
+  };
+  if (q.details === '1') {
+    // Every visit in the range (for the downloadable report), newest first; capped.
+    const list = await PartnerVisit.find({ partner: { $in: ids }, $or: [inRange('visitedAt'), { status: { $ne: 'visited' }, ...inRange('createdAt') }] })
+      .sort({ createdAt: -1 })
+      .limit(5000)
+      .populate('partner', 'name email')
+      .populate('assignedBy', 'name')
+      .lean();
+    payload.visits = list.map((v) => ({
+      partner: v.partner?.name || null,
+      partnerEmail: v.partner?.email || null,
+      societyName: v.societyName,
+      address: v.address || null,
+      status: v.status,
+      source: v.assignedBy ? 'assigned' : 'self',
+      assignedBy: v.assignedBy?.name || null,
+      dueDate: v.dueDate || null,
+      visitedAt: v.visitedAt || null,
+      outcome: v.outcome || null,
+      note: v.note || null,
+      distanceM: v.distanceM ?? null,
+      accuracyM: v.accuracyM ?? null,
+      visitLat: v.visitLocation?.coordinates?.[1] ?? null,
+      visitLng: v.visitLocation?.coordinates?.[0] ?? null,
+      cancelReason: v.cancelReason || null,
+      createdAt: v.createdAt,
+    }));
+    payload.visitsCapped = list.length === 5000;
+  }
+  res.json(payload);
+}
+
 function presentVisit(v) {
   return {
     _id: v._id,
@@ -10862,6 +11020,7 @@ platformRouter.get('/my-visits', requirePartner, validate({ query: myVisitQuery 
 platformRouter.get('/my-visits/:id', requirePartner, validate({ params: idParam }), getMyVisit);
 platformRouter.post('/my-visits', requirePartner, validate({ body: myVisitBody }), logMyVisit);
 platformRouter.post('/my-visits/:id/visit', requirePartner, validate({ params: idParam, body: visitDoneBody }), completeMyVisit);
+platformRouter.get('/partner-insights', requireOwner, validate({ query: partnerInsightsQuery }), partnerInsights);
 platformRouter.get('/visits', requirePlatformPerm('visits.view'), validate({ query: visitListQuery }), listVisits);
 platformRouter.get('/visits/partners', requirePlatformPerm('visits.view'), visitPartners);
 platformRouter.post('/visits', requirePlatformPerm('visits.manage'), validate({ body: visitAssignBody }), assignVisit);

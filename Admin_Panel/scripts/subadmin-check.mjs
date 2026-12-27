@@ -383,6 +383,26 @@ async function main() {
   ok('filter by status + society name search', vis.json?.items?.length === 1 && vis.json.items[0].note === 'He don’t have interest', vis.json?.items?.length);
   const aud = await call('GET', '/platform/audit-logs?limit=40', { token: OT });
   ok('audited: assigned, completed, logged, updated, cancelled', ['platform.visit_assigned', 'platform.visit_completed', 'platform.visit_logged', 'platform.visit_updated', 'platform.visit_cancelled'].every((a) => aud.json?.items?.some((x) => x.action === a)), aud.json?.items?.map((x) => x.action).slice(0, 12));
+  head('8. Partner dashboard (owner only): insights, per-partner table, reports');
+  ok('a partner (even with visits.manage) can’t open the partner dashboard → 403 OWNER_ONLY', ((r) => r.status === 403 && code(r) === 'OWNER_ONLY')(await call('GET', '/platform/partner-insights', { token: boss.token })));
+  ok('unknown range → 400', (await call('GET', '/platform/partner-insights?range=forever', { token: OT })).status === 400);
+  ok('custom range without dates → 400', (await call('GET', '/platform/partner-insights?range=custom', { token: OT })).status === 400);
+  ok('custom range from after to → 400', (await call('GET', '/platform/partner-insights?range=custom&from=2026-12-20&to=2026-12-01', { token: OT })).status === 400);
+  const ins = await call('GET', '/platform/partner-insights?range=today', { token: OT });
+  const frow = ins.json?.partners?.find((x) => x._id === field.id);
+  ok('today: field partner row → 2 visited today (1 on the spot, 1 from assigned), 1 cancelled, outcomes', ins.status === 200 && frow?.visits?.today === 2 && frow.visits.visited === 2 && frow.visits.selfLogged === 1 && frow.visits.fromAssigned === 1 && frow.visits.cancelled === 1 && frow.visits.outcomes.not_interested === 1 && frow.visits.outcomes.follow_up === 1 && frow.visits.lastVisitAt, frow?.visits);
+  ok('…distance average from the planned visit (≈300 m), none flagged far', Math.abs((frow?.visits?.avgDistanceM || 0) - 300) < 15 && frow.visits.far === 0, frow?.visits?.avgDistanceM);
+  ok('…row has societies, vendors, earnings, sign-in, permissions', frow?.societies && frow.vendors && Number.isInteger(frow.earnings?.earnedPaise) && frow.permissions === 1 && frow.joinedAt, frow);
+  ok('summary: visits today ≥ 2, partners out today ≥ 1, every partner listed', ins.json?.summary?.visitsToday >= 2 && ins.json.summary.partnersVisitingToday >= 1 && ins.json.summary.partners === ins.json.partners.length, ins.json?.summary);
+  ok('today: daily chart covers 14 days ending today with today’s visits', ins.json?.daily?.length === 14 && ins.json.daily[13].date === ins.json.range.to && ins.json.daily[13].visits >= 2 && ins.json.daily[13].partners >= 1);
+  const adder6 = ins.json?.partners?.find((x) => x.email === addEmail);
+  ok('the partner who added societies shows them (added / approved / rejected)', adder6?.societies?.added >= 2 && adder6.societies.approved >= 1 && adder6.societies.rejected >= 1, adder6?.societies);
+  const allIns = await call('GET', '/platform/partner-insights?range=all&details=1', { token: OT });
+  ok('all time + details: report rows include every visit with note and source', allIns.status === 200 && allIns.json?.range?.from === null && allIns.json.daily.length === 30 && allIns.json.visits?.some((v) => v.note === 'He don’t have interest' && v.source === 'assigned' && v.distanceM > 0) && allIns.json.visits.some((v) => v.source === 'self' && v.outcome === 'follow_up') && allIns.json.visits.some((v) => v.status === 'cancelled'), allIns.json?.visits?.length);
+  const old = await call('GET', '/platform/partner-insights?range=custom&from=2020-01-01&to=2020-01-31', { token: OT });
+  ok('an old custom range has no visits but still lists every partner', old.status === 200 && old.json?.summary?.visited === 0 && old.json.partners.length === ins.json.partners.length && old.json.daily.length === 31, old.json?.summary);
+  ok('summary never includes secrets / passwords', !/passwordHash|accountEnc/.test(JSON.stringify(allIns.json || {})));
+
   await call('POST', `/platform/subadmins/${field.id}/status`, { token: OT, body: { status: 'disabled' } });
   ok('can’t assign to a disabled partner → 400', (await call('POST', '/platform/visits', { token: OT, body: { partnerId: field.id, societyName: 'Disabled test' } })).status === 400);
   await call('POST', `/platform/subadmins/${boss.id}/status`, { token: OT, body: { status: 'disabled' } });

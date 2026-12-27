@@ -56,7 +56,7 @@ write APIs). **`manage` always includes `view`** (`normalizePlatformPermissions`
 
 ## 3. Panel rules (Admin_Panel)
 - `useAuth()` exposes `isOwner`, `isPlatformAdmin`, `permissions`, `canView(area)`, `canManage(area)` (owner → true).
-- **Sidebar**: each `PLATFORM_NAV` item has `area`; hidden unless `canView(area)`. Sub-admins nav item: owner only.
+- **Sidebar**: each `PLATFORM_NAV` item has `area`; hidden unless `canView(area)`. Sub-admins nav item: owner only. Section order: Main (Dashboard) → Societies (All societies, Applications, Add society) → Partners (Partner dashboard [owner], Partners [owner], Partner visits, Partner payouts [owner], My earnings [partners]) → Vendors (Vendors, Service bookings, Product orders, Earnings) → Members → Oversight → Configuration. Keep `tests/unit/permissions.test.js` and `tests/e2e/subadmins.spec.js` in step when moving items.
 - **Routes**: each platform route is wrapped in a guard; without permission → "No access" page (not a crash, not a
   blank page). `/admin` (dashboard) without `dashboard.view` shows a welcome card listing what they can open.
 - **Buttons**: every write action (approve, reject, create, edit, delete, toggle, reveal, set password, …) is
